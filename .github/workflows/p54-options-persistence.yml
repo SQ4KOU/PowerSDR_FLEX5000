@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Audit the precise P54 source delta
         shell: pwsh
         run: |
@@ -121,6 +121,21 @@ jobs:
           {
               static readonly BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
               static object setup;
+              static readonly Type DbType=typeof(ColorButton).Assembly.GetType("PowerSDR.DB",true);
+              static readonly BindingFlags DbFlags=BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+              static DataSet Data
+              {
+                  get { return (DataSet)DbType.GetField("ds",DbFlags).GetValue(null); }
+                  set { DbType.GetField("ds",DbFlags).SetValue(null,value); }
+              }
+              static void ReplaceVars(ArrayList rows)
+              {
+                  DbType.GetMethod("ReplaceVars",DbFlags).Invoke(null,new object[]{"Options",rows});
+              }
+              static ArrayList GetVars()
+              {
+                  return (ArrayList)DbType.GetMethod("GetVars",DbFlags).Invoke(null,new object[]{"Options"});
+              }
               static MethodInfo restore, serialize, order;
               static Dictionary<string,Control> controls = new Dictionary<string,Control>();
               static List<Control> saveOrder = new List<Control>();
@@ -171,17 +186,17 @@ jobs:
                   ((TextBox)controls["txtTest"]).Text="SQ4KOU/a/b";
                   ((ColorButton)controls["clrTest"]).Color=Color.FromArgb(155,20,40,60);
                   ArrayList rows=new ArrayList();
-                  DB.ds=new DataSet(); ArrayList obsolete=new ArrayList {"obsolete/value"};
-                  DB.ReplaceVars("Options",ref obsolete);
+                  Data=new DataSet(); ArrayList obsolete=new ArrayList {"obsolete/value"};
+                  ReplaceVars(obsolete);
                   foreach(Control c in saveOrder) Require((bool)serialize.Invoke(setup,new object[]{c,rows}),"serialize "+c.Name);
-                  DB.ReplaceVars("Options",ref rows);
-                  DB.ds.WriteXml(path,XmlWriteMode.WriteSchema);
-                  Require(DB.GetVars("Options").Count==rows.Count,"complete replacement XML snapshot");
+                  ReplaceVars(rows);
+                  Data.WriteXml(path,XmlWriteMode.WriteSchema);
+                  Require(GetVars().Count==rows.Count,"complete replacement XML snapshot");
               }
               static void Read(string path, bool fixedVersion)
               {
-                  DB.ds=new DataSet(); DB.ds.ReadXml(path);
-                  ArrayList rows=DB.GetVars("Options");
+                  Data=new DataSet(); Data.ReadXml(path);
+                  ArrayList rows=GetVars();
                   if(fixedVersion) rows=(ArrayList)order.Invoke(null,new object[]{rows});
                   foreach(string row in rows)
                   {
@@ -216,7 +231,7 @@ jobs:
               [STAThread] public static int Main(string[] args)
               {
                   Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("pl-PL");
-                  var type=typeof(DB).Assembly.GetType("PowerSDR.Setup",true);
+                  var type=typeof(ColorButton).Assembly.GetType("PowerSDR.Setup",true);
                   setup=FormatterServices.GetUninitializedObject(type);
                   restore=type.GetMethod("P49RestoreOptionControl",Flags);
                   serialize=type.GetMethod("P49SerializeOptionControl",Flags);
