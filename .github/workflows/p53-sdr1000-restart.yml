@@ -1,0 +1,187 @@
+name: SQ4KOU P53 SDR-1000 restart repair
+on:
+  push:
+    branches: [feature/ke9ns-v3.0.0.15d-sq4kou-p53-sdr1000-restart]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Audit the precise P53 source delta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='770bb82a804ab7470cd305ed995b04e199aee47e'
+          $allowed=@('Console/master.cs','.github/workflows/p53-sdr1000-restart.yml')
+          $actual=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0){throw 'source comparison failed'}
+          if(@($actual | Where-Object {$_ -notin $allowed}).Count){throw "Unexpected file changes: $actual"}
+          git diff --stat $base HEAD
+          git diff --check $base HEAD
+          if($LASTEXITCODE -ne 0){throw 'whitespace audit failed'}
+          $out=Join-Path $env:GITHUB_WORKSPACE 'p53-audit'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          git diff $base HEAD | Set-Content (Join-Path $out 'P53-source.diff')
+          "SOURCE=$(git rev-parse HEAD)","PARENT=$base" | Set-Content (Join-Path $out 'MANIFEST.txt')
+          "AUDIT_DIR=$out" | Out-File $env:GITHUB_ENV -Append
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerSDR-P52-SDR1000-USB-test
+          run-id: 51793913659
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Extract and validate P52 runtime, prepare compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $old=Get-ChildItem previous -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          if(!$old -or (Get-FileHash $old.FullName).Hash -ne 'F81D9EA82C6C7D9DFCF4F7C4A0C519F9EFC126B71BFC2E260ACD0C26063AB626'){throw 'Original MSI missing or hash mismatch'}
+          $stage=Join-Path $env:RUNNER_TEMP 'p52-payload'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'p53-audit'
+          New-Item -ItemType Directory -Force $stage,$out | Out-Null
+          $p=Start-Process msiexec.exe -ArgumentList @('/a',('"{0}"' -f $old.FullName),'/qn',('TARGETDIR="{0}"' -f $stage),'/L*v',('"{0}"' -f (Join-Path $out 'EXTRACT.log'))) -Wait -PassThru
+          if($p.ExitCode -ne 0){throw "Admin extraction failed: $($p.ExitCode)"}
+          $exe=Get-ChildItem $stage -Recurse -File -Filter PowerSDR.exe | Select-Object -First 1
+          if(!$exe -or (Get-FileHash $exe.FullName).Hash -ne '30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'){throw 'Original executable hash mismatch'}
+          $app=$exe.Directory.FullName
+          $buildDir=Join-Path $env:GITHUB_WORKSPACE 'bin/Release'
+          New-Item -ItemType Directory -Force $buildDir | Out-Null
+          Copy-Item (Join-Path $app '*') $buildDir -Recurse -Force
+          Remove-Item (Join-Path $buildDir 'PowerSDR.exe') -Force
+          "P52_PAYLOAD=$app" | Out-File $env:GITHUB_ENV -Append
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msbuild=& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if(!$msbuild){throw 'MSBuild missing'}
+          "MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Append
+      - name: Compile P53 Windows x86 using verified P52 build procedure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'bin/Release'
+          nuget restore PowerSDR.sln -NonInteractive
+          if($LASTEXITCODE -ne 0){throw 'NuGet restore failed'}
+          foreach($project in @('DttSP/DttSP.vcxproj','PowerMate/PowerMate.vcxproj')){
+            $name=[IO.Path]::GetFileNameWithoutExtension($project)
+            Write-Host "[BUILD] $name Win32"
+            & $env:MSBUILD $project /t:Build /p:Configuration=Release /p:Platform=Win32 /p:PowerSDRPlatformToolset=v143 "/p:SolutionDir=$env:GITHUB_WORKSPACE/" /m /v:minimal "/flp:logfile=$env:AUDIT_DIR\MSBUILD_$name.log;verbosity=normal"
+            if($LASTEXITCODE -ne 0){throw "$name build failed"}
+          }
+          & $env:MSBUILD PowerSDR.sln /t:Build /p:Configuration=Release /p:Platform=x86 /p:PowerSDRPlatformToolset=v143 "/p:ReferencePath=$out" /m /v:minimal "/flp:logfile=$env:AUDIT_DIR\MSBUILD.log;verbosity=normal" "/bl:$env:AUDIT_DIR\MSBUILD.binlog"
+          if($LASTEXITCODE -ne 0){throw 'PowerSDR Release x86 failed'}
+          foreach($name in @('PowerSDR.exe','PowerMate.dll','DttSP.dll','wdsp.dll','rnnoise.dll','specbleach.dll','libfftw3-3.dll','libfftw3f-3.dll','onnxruntime.dll','onnxruntime_providers_shared.dll','CATstructs.xml')){
+            if(!(Test-Path (Join-Path $out $name))){throw "missing built/runtime file: $name"}
+          }
+          if([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $out 'PowerSDR.exe')).FileVersion -ne '3.0.0.15'){throw 'wrong built version'}
+          Write-Host "POWER_SDR_EXE_SHA256=$((Get-FileHash (Join-Path $out 'PowerSDR.exe') -Algorithm SHA256).Hash)"
+      - name: Deploy P53 onto original P52 installation and test restart persistence
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=$env:AUDIT_DIR
+          $old=Get-ChildItem previous -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          $p=Start-Process msiexec.exe -ArgumentList @('/i',('"{0}"' -f $old.FullName),'/qn','/norestart','/L*v',('"{0}"' -f (Join-Path $out 'MSI_INSTALL.log'))) -Wait -PassThru
+          if($p.ExitCode -notin @(0,3010)){throw "P52 install failed: $($p.ExitCode)"}
+          $app=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'FlexRadio Systems\PowerSDR SQ4KOU P52 USB Test'
+          $installed=Join-Path $app 'PowerSDR.exe'
+          $oldHash='30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'
+          if(!(Test-Path $installed) -or (Get-FileHash $installed).Hash -ne $oldHash){throw 'Installed P52 EXE mismatch'}
+          # Isolated real master.xml and independent processes emulate program restart.
+          $testProfile=Join-Path $env:RUNNER_TEMP 'P53-regression-profile'
+          $testSource=Join-Path $env:RUNNER_TEMP 'P53Regression.cs'
+          $testExe=Join-Path $app 'P53Regression.exe'
+          @'
+          using System;
+          using System.IO;
+          using System.Linq;
+          using System.Reflection;
+          using PowerSDR;
+          internal static class P53Regression
+          {
+              public static int Main(string[] args)
+              {
+                  var paths = typeof(Master).Assembly.GetType("PowerSDR.ProfilePaths", true);
+                  paths.GetProperty("DataDirectory", BindingFlags.Static | BindingFlags.NonPublic)
+                      .SetValue(null, args[0], null);
+                  RadiosAvailable.Init();
+                  Master.Init();
+                  var models = new[] { Model.SDR1000, Model.FLEX5000, Model.FLEX3000, Model.FLEX1500, Model.SOFTROCK40 };
+                  if (args[1] == "seed")
+                  {
+                      foreach (var m in models)
+                          Master.AddRadio(new Radio(m, null, "P53-" + m, "test " + m, true));
+                      Master.Commit();
+                      if (!File.Exists(Path.Combine(args[0], "master.xml"))) throw new Exception("Missing master.xml");
+                      Console.WriteLine("[PASS] saved legacy and detected-radio records to master.xml");
+                      return 0;
+                  }
+                  foreach (var m in models)
+                  {
+                      var r = RadiosAvailable.RadioList.Single(x => x.Model == m && x.SerialNumber == "P53-" + m);
+                      var expected = m == Model.SDR1000 && args[1] == "fixed";
+                      if (r.Present != expected || r.Nickname != "test " + m || r.AccessObj != null)
+                          throw new Exception("Unexpected persisted record: " + r + " Present=" + r.Present);
+                      if (m == Model.SDR1000 && r.GetDBFilename1() != "database_RevQ_S1K_P53-SDR1000.xml")
+                          throw new Exception("SDR-1000 database path changed");
+                      Console.WriteLine("[PASS] " + m + " Present=" + r.Present + " (expected " + expected + ")");
+                  }
+                  if (!RadiosAvailable.RadioList.Single(x => x.Model == Model.DEMO).Present)
+                      throw new Exception("DEMO behavior changed");
+                  Master.Commit();
+                  return 0;
+              }
+          }
+          '@ | Set-Content $testSource -Encoding UTF8
+          # Resolve System.Console explicitly: PowerSDR also defines Console.
+          (Get-Content $testSource -Raw).Replace('Console.WriteLine','System.Console.WriteLine') | Set-Content $testSource -Encoding UTF8
+          $csc=Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+          & $csc /nologo /target:exe /platform:x86 "/reference:$installed" "/out:$testExe" $testSource
+          if($LASTEXITCODE -ne 0){throw 'Test harness compile failed'}
+          & $testExe $testProfile seed | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log')
+          if($LASTEXITCODE -ne 0){throw 'Seed failed'}
+          & $testExe $testProfile baseline | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log') -Append
+          if($LASTEXITCODE -ne 0){throw 'Baseline did not reproduce expected state'}
+          $built=Join-Path $env:GITHUB_WORKSPACE 'bin\Release\PowerSDR.exe'
+          $hash=(Get-FileHash $built -Algorithm SHA256).Hash
+          if($hash -eq $oldHash){throw 'P53 output did not change'}
+          $runtimeBefore=Get-ChildItem $app -File -Recurse | Where-Object {$_.FullName -notin @($installed,$testExe)} | Get-FileHash
+          Copy-Item $built $installed -Force
+          if((Get-FileHash $installed -Algorithm SHA256).Hash -ne $hash){throw 'Installed P53 EXE does not match'}
+          foreach($file in $runtimeBefore){
+            if((Get-FileHash $file.Path).Hash -ne $file.Hash){throw "Unexpected runtime change: $($file.Path)"}
+          }
+          for($i=1;$i -le 2;$i++){
+            Write-Host "[TEST] restart $i"
+            & $testExe $testProfile fixed | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log') -Append
+            if($LASTEXITCODE -ne 0){throw "Regression failed on restart $i"}
+          }
+          Remove-Item $testExe -Force
+          Write-Host '[PASS] P53 deploy, runtime preserved, two independent reloads'
+          "P53_EXE_SHA256=$hash","DEPLOY_HASH_MATCH=PASS","REGRESSION_RESTART=PASS","PHYSICAL_RADIO_TEST=NOT_PERFORMED" | Add-Content (Join-Path $out 'MANIFEST.txt')
+          $patch=Join-Path $env:GITHUB_WORKSPACE 'p53-patch'
+          New-Item -ItemType Directory -Force $patch | Out-Null
+          Copy-Item $installed (Join-Path $patch 'PowerSDR.exe')
+          "$($hash.ToLowerInvariant())  PowerSDR.exe" | Set-Content (Join-Path $patch 'PowerSDR.exe.sha256') -Encoding ascii
+          "P53 / SDR-1000 restart fix. Close PowerSDR, back up P52 PowerSDR.exe and replace only that EXE in the existing P52 installation. Keep your USB libraries, ASIO and profile intact." | Set-Content (Join-Path $patch 'README.txt') -Encoding utf8
+          Copy-Item (Join-Path $out 'REGRESSION.log') $patch
+          Copy-Item (Join-Path $out 'MANIFEST.txt') $patch
+          Write-Host "P53_EXE_SHA256=$hash"
+      - name: Upload P53 verified replacement
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P53-SDR1000-restart-fix
+          path: p53-patch/
+          if-no-files-found: error
+      - name: Upload P53 audit and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P53-SDR1000-restart-audit
+          path: p53-audit/
+          if-no-files-found: error

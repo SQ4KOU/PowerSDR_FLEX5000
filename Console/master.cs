@@ -88,6 +88,7 @@ namespace PowerSDR
 
                     switch (m)
                     {
+                        case Model.SDR1000: // Manually registered legacy radio; no hardware discovery.
                         case Model.DEMO:
                             present = true;
                             break;
