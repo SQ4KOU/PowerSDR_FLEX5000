@@ -208,19 +208,9 @@ namespace PowerSDR
                     if (!form.Visible || form.IsDisposed || DB.ds == null) return;
                     try
                     {
-                        ArrayList rows = DB.GetVars(binding.Table);
-                        for (int i = rows.Count - 1; i >= 0; i--)
-                        {
-                            string row = rows[i] as string;
-                            if (row != null && (row.StartsWith("Top/", StringComparison.Ordinal) ||
-                                row.StartsWith("Left/", StringComparison.Ordinal) ||
-                                row.StartsWith("Width/", StringComparison.Ordinal) ||
-                                row.StartsWith("Height/", StringComparison.Ordinal) ||
-                                row.StartsWith("WindowState/", StringComparison.Ordinal)))
-                                rows.RemoveAt(i);
-                        }
+                        ArrayList rows = new ArrayList();
                         AddFormGeometry(form, rows);
-                        DB.ReplaceVarsAndWrite(new System.Collections.Generic.Dictionary<string, ArrayList> { { binding.Table, rows } });
+                        DB.MergeVarsAndWrite(binding.Table, rows);
                     }
                     catch (Exception ex)
                     {
@@ -234,8 +224,24 @@ namespace PowerSDR
 
         public static void RestoreForm(Form form, string tablename, bool restore_size)
         {
+            RestoreFormCore(form, tablename, restore_size, true, tablename);
+        }
+
+        // A migration source is read-only; subsequent movement belongs to the new table.
+        internal static void RestoreForm(Form form, string tablename, bool restore_size, string saveTable)
+        {
+            RestoreFormCore(form, tablename, restore_size, true, saveTable);
+        }
+
+        internal static void RestoreOnlyFormGeometry(Form form, string tablename, bool restore_size)
+        {
+            RestoreFormCore(form, tablename, restore_size, false, tablename);
+        }
+
+        private static void RestoreFormCore(Form form, string tablename, bool restore_size, bool restoreControls, string saveTable)
+        {
             ArrayList temp = new ArrayList();
-            ControlList(form, ref temp);
+            if (restoreControls) ControlList(form, ref temp);
 
             System.Collections.Generic.Dictionary<string,Control> controls =
                 new System.Collections.Generic.Dictionary<string,Control>(StringComparer.Ordinal);
@@ -306,7 +312,7 @@ namespace PowerSDR
             ForceFormOnScreen(form);
             if(restore_size && String.Equals(windowState,"Maximized",StringComparison.OrdinalIgnoreCase))
                 form.WindowState=FormWindowState.Maximized;
-            BindFormGeometry(form, tablename);
+            BindFormGeometry(form, saveTable);
         }
 
         public static void ForceFormOnScreen(Form f)

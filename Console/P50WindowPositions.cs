@@ -55,6 +55,8 @@ namespace PowerSDR
         private Point p50DragMouseStart;
         private Point p50DragApplied;
         private bool p50Applying;
+        private Rectangle p56MainBounds, p56SetupBounds;
+        private FormWindowState p56MainState;
 
         internal void P50InitWindowPositions()
         {
@@ -152,6 +154,7 @@ namespace PowerSDR
             finally { p50Applying = false; }
             p50Filter = new P50MouseFilter(this);
             Application.AddMessageFilter(p50Filter);
+            P56BindStateGeometry();
             Disposed += delegate(object sender, EventArgs e)
             {
                 if (p50Filter != null)
@@ -164,6 +167,62 @@ namespace PowerSDR
             System.Diagnostics.Debug.WriteLine(
                 "P50 window positions enabled: " + p50Groups.Count.ToString() +
                 " groups; Shift+left-drag only.");
+        }
+
+        // The native console and Setup use the existing State keys rather
+        // than Common.RestoreForm. Flush only these keys when movement ends.
+        private void P56BindStateGeometry()
+        {
+            p56MainBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            p56MainState = WindowState;
+            ResizeEnd += delegate { P56SaveStateGeometry(this, true); };
+            Resize += delegate
+            {
+                if (WindowState != p56MainState && WindowState != FormWindowState.Minimized)
+                    P56SaveStateGeometry(this, true);
+            };
+            labelPowerSDR.MouseUp += delegate { P56SaveStateGeometry(this, true); };
+            labelMove.MouseUp += delegate { P56SaveStateGeometry(this, true); };
+            labelSize.MouseUp += delegate { P56SaveStateGeometry(this, true); };
+            labelMax.Click += delegate { P56SaveStateGeometry(this, true); };
+            if (setupForm != null)
+            {
+                Form setup = setupForm;
+                p56SetupBounds = setup.Bounds;
+                setup.ResizeEnd += delegate { P56SaveStateGeometry(setup, false); };
+            }
+        }
+
+        private void P56SaveStateGeometry(Form form, bool main)
+        {
+            if (form == null || form.IsDisposed || form.Disposing || !form.Visible ||
+                form.WindowState == FormWindowState.Minimized || DB.ds == null) return;
+            Rectangle bounds = form.WindowState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds;
+            if (main ? bounds == p56MainBounds && form.WindowState == p56MainState : bounds.Location == p56SetupBounds.Location)
+                return;
+            string prefix = main ? "console_" : "setup_";
+            ArrayList rows = new ArrayList {
+                prefix + "top/" + bounds.Top.ToString(CultureInfo.InvariantCulture),
+                prefix + "left/" + bounds.Left.ToString(CultureInfo.InvariantCulture)
+            };
+            if (main)
+            {
+                rows.Add("console_width/" + bounds.Width.ToString(CultureInfo.InvariantCulture));
+                rows.Add("console_height/" + bounds.Height.ToString(CultureInfo.InvariantCulture));
+                rows.Add("console_zaximize/" + (form.WindowState == FormWindowState.Maximized ? "Maximized" : "Normal"));
+            }
+            try
+            {
+                DB.MergeVarsAndWrite("State", rows);
+                if (main) { p56MainBounds = bounds; p56MainState = form.WindowState; }
+                else p56SetupBounds = bounds;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("State window geometry save failed: " + ex);
+                MessageBox.Show(form, "Window geometry could not be saved:\n" + ex.Message,
+                    "PowerSDR", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void P50AddGroup(

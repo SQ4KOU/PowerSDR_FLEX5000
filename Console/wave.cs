@@ -83,7 +83,7 @@ namespace PowerSDR
             if (DB.GetVars("WaveForm").Count > 0)
                 Common.RestoreForm(this, "WaveForm", false);
             else
-                Common.RestoreForm(this, "WaveOptions", false); // one-time migration fallback
+                Common.RestoreForm(this, "WaveOptions", false, "WaveForm"); // read-only migration fallback
         }
 
         protected override void Dispose(bool disposing)

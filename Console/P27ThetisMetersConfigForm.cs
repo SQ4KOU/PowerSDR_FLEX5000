@@ -397,6 +397,7 @@ namespace PowerSDR
             initializing = false;
             btnAddRX2Container.Visible = false;
             updateMeter2Controls("");
+            Common.RestoreOnlyFormGeometry(this, "SQ4KOU_MetersConfigGeometry", true);
             FormClosing += P27ThetisMetersConfigForm_FormClosing;
             VisibleChanged += P27ThetisMetersConfigForm_VisibleChanged;
         }

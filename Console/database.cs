@@ -12896,6 +12896,26 @@ namespace PowerSDR
             }
         }
 
+        // Change only the selected keys and flush them in one transaction.
+        internal static void MergeVarsAndWrite(string tableName, ArrayList values)
+        {
+            lock (db_io_lock)
+            {
+                ArrayList merged = GetVars(tableName);
+                foreach (string value in values)
+                {
+                    int sep = value.IndexOf('/');
+                    if (sep <= 0) throw new ArgumentException("Invalid geometry row.");
+                    string key = value.Substring(0, sep + 1);
+                    for (int i = merged.Count - 1; i >= 0; i--)
+                        if (((string)merged[i]).StartsWith(key, StringComparison.Ordinal))
+                            merged.RemoveAt(i);
+                    merged.Add(value);
+                }
+                ReplaceVarsAndWrite(new System.Collections.Generic.Dictionary<string, ArrayList> { { tableName, merged } });
+            }
+        }
+
         public static ArrayList GetVars(string tableName)
         {
             lock (db_io_lock)

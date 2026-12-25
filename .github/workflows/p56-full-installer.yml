@@ -13,13 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Audit P56 layout changes
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $base='2fbb0a7fdbe43a6aa69fa9e0a9154e09bd14fe72'
-          $allowed=@('Console/P50WindowPositions.cs','Console/P51BandscopeResize.cs','Console/database.cs','Console/common.cs','Console/P47MeterPersistence.cs','Console/P25ThetisMetersBridge.cs','Console/P25_ucMeter.cs','.github/workflows/p56-full-installer.yml')
+          $allowed=@('Console/P50WindowPositions.cs','Console/P51BandscopeResize.cs','Console/database.cs','Console/common.cs','Console/P47MeterPersistence.cs','Console/P25ThetisMetersBridge.cs','Console/P25_ucMeter.cs','Console/wave.cs','Console/P27ThetisMetersConfigForm.cs','.github/workflows/p56-full-installer.yml')
           $changed=@(git diff --name-only $base HEAD)
           if($LASTEXITCODE -ne 0 -or @($changed | Where-Object {$_ -notin $allowed}).Count){throw "Unexpected changes: $changed"}
           git diff --stat $base HEAD
@@ -128,6 +128,8 @@ jobs:
                       if(args[0]=="save"){
                           Commit(Layout("200,120","660,420"));
                           Require(File.Exists(path),"single XML snapshot created");
+                          Db.GetMethod("MergeVarsAndWrite",Flags).Invoke(null,new object[]{"GeometryTest",new ArrayList{"Left/85","Top/95"}});
+                          Require(Read("GeometryTest").Contains("testCheck/True") && Read("GeometryTest").Contains("Width/400"),"geometry merge keeps unrelated settings");
                           byte[] original=File.ReadAllBytes(path);
                           bool failed=false;
                           using(var locked=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
@@ -143,7 +145,7 @@ jobs:
                           using(var form=new Form()){
                               form.Controls.Add(new CheckBox{Name="testCheck"});
                               Common.RestoreForm(form,"GeometryTest",true);
-                              Require(form.Bounds==new Rectangle(80,90,400,300),"native WinForms rectangle restored");
+                              Require(form.Bounds==new Rectangle(85,95,400,300),"native WinForms rectangle restored");
                               Require(((CheckBox)form.Controls[0]).Checked,"unrelated form settings preserved");
                               form.Location=new Point(-10000,-10000);
                               Common.ForceFormOnScreen(form);
