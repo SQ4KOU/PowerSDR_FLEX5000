@@ -12856,6 +12856,46 @@ namespace PowerSDR
                 SaveVars(tableName, ref list);
             }
         }
+        // Commit all geometry tables together, using the existing validated XML
+        // replacement. On failure restore their in-memory values too.
+        internal static void ReplaceVarsAndWrite(System.Collections.Generic.Dictionary<string, ArrayList> tables)
+        {
+            lock (db_io_lock)
+            {
+                if (ds == null || String.IsNullOrEmpty(file_name))
+                    throw new InvalidOperationException("Database is not ready.");
+                var previous = new System.Collections.Generic.Dictionary<string, ArrayList>();
+                foreach (var item in tables)
+                    previous.Add(item.Key, ds.Tables.Contains(item.Key) ? GetVars(item.Key) : null);
+
+                try
+                {
+                    foreach (var item in tables)
+                    {
+                        ArrayList values = item.Value;
+                        ReplaceVars(item.Key, ref values);
+                    }
+                    WriteDatabase();
+                }
+                catch
+                {
+                    foreach (var item in previous)
+                    {
+                        if (item.Value == null)
+                        {
+                            if (ds.Tables.Contains(item.Key)) ds.Tables.Remove(item.Key);
+                        }
+                        else
+                        {
+                            ArrayList values = item.Value;
+                            ReplaceVars(item.Key, ref values);
+                        }
+                    }
+                    throw;
+                }
+            }
+        }
+
         public static ArrayList GetVars(string tableName)
         {
             lock (db_io_lock)

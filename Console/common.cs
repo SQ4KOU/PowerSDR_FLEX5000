@@ -155,6 +155,12 @@ namespace PowerSDR
         }
         public static void SaveForm(Form form, string tablename)
         {
+            ArrayList a = BuildFormSnapshot(form);
+            DB.ReplaceVars(tablename, ref a);
+        }
+
+        internal static ArrayList BuildFormSnapshot(Form form)
+        {
             ArrayList a = new ArrayList();
             ArrayList temp = new ArrayList();
             ControlList(form, ref temp);
@@ -162,6 +168,12 @@ namespace PowerSDR
             foreach(Control c in temp)
                 P49SerializeFormControl(c,a);
 
+            AddFormGeometry(form, a);
+            return a;
+        }
+
+        private static void AddFormGeometry(Form form, ArrayList a)
+        {
             Rectangle bounds = form.WindowState == FormWindowState.Normal
                 ? form.Bounds
                 : form.RestoreBounds;
@@ -172,7 +184,52 @@ namespace PowerSDR
             a.Add("Height/" + bounds.Height.ToString(System.Globalization.CultureInfo.InvariantCulture));
             a.Add("WindowState/" + (form.WindowState == FormWindowState.Maximized ? "Maximized" : "Normal"));
 
-            DB.ReplaceVars(tablename, ref a);
+        }
+
+        private sealed class GeometryBinding
+        {
+            internal string Table;
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Form, GeometryBinding> geometryBindings =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Form, GeometryBinding>();
+
+        private static void BindFormGeometry(Form form, string tablename)
+        {
+            // Floating meters commit their geometry together with the container model.
+            if (tablename.StartsWith("MeterDisplay_", StringComparison.Ordinal)) return;
+            GeometryBinding binding;
+            if (!geometryBindings.TryGetValue(form, out binding))
+            {
+                binding = new GeometryBinding();
+                geometryBindings.Add(form, binding);
+                form.ResizeEnd += delegate
+                {
+                    if (!form.Visible || form.IsDisposed || DB.ds == null) return;
+                    try
+                    {
+                        ArrayList rows = DB.GetVars(binding.Table);
+                        for (int i = rows.Count - 1; i >= 0; i--)
+                        {
+                            string row = rows[i] as string;
+                            if (row != null && (row.StartsWith("Top/", StringComparison.Ordinal) ||
+                                row.StartsWith("Left/", StringComparison.Ordinal) ||
+                                row.StartsWith("Width/", StringComparison.Ordinal) ||
+                                row.StartsWith("Height/", StringComparison.Ordinal) ||
+                                row.StartsWith("WindowState/", StringComparison.Ordinal)))
+                                rows.RemoveAt(i);
+                        }
+                        AddFormGeometry(form, rows);
+                        DB.ReplaceVarsAndWrite(new System.Collections.Generic.Dictionary<string, ArrayList> { { binding.Table, rows } });
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine("Window geometry save failed: " + ex);
+                        MessageBox.Show(form, "Window geometry could not be saved:\n" + ex.Message, "PowerSDR", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
+            }
+            binding.Table = tablename;
         }
 
         public static void RestoreForm(Form form, string tablename, bool restore_size)
@@ -191,6 +248,7 @@ namespace PowerSDR
 
             ArrayList a=DB.GetVars(tablename);
             string windowState="Normal";
+            int? top = null, left = null, width = null, height = null;
 
             foreach(string s in a)
             {
@@ -204,22 +262,22 @@ namespace PowerSDR
 
                 if(name=="Top")
                 {
-                    if(Int32.TryParse(val,out n)){ form.StartPosition=FormStartPosition.Manual; form.Top=n; }
+                    if(Int32.TryParse(val,out n)) top=n;
                     continue;
                 }
                 if(name=="Left")
                 {
-                    if(Int32.TryParse(val,out n)){ form.StartPosition=FormStartPosition.Manual; form.Left=n; }
+                    if(Int32.TryParse(val,out n)) left=n;
                     continue;
                 }
                 if(name=="Width")
                 {
-                    if(restore_size && Int32.TryParse(val,out n) && n>0) form.Width=n;
+                    if(restore_size && Int32.TryParse(val,out n) && n>0) width=n;
                     continue;
                 }
                 if(name=="Height")
                 {
-                    if(restore_size && Int32.TryParse(val,out n) && n>0) form.Height=n;
+                    if(restore_size && Int32.TryParse(val,out n) && n>0) height=n;
                     continue;
                 }
                 if(name=="WindowState")
@@ -236,63 +294,39 @@ namespace PowerSDR
                 }
             }
 
+            // Apply one complete rectangle, not four separate layout events.
+            bool position = top.HasValue && left.HasValue;
+            bool size = width.HasValue && height.HasValue;
+            if (position) form.StartPosition = FormStartPosition.Manual;
+            if (position || size)
+                form.SetBounds(position ? left.Value : form.Left,
+                    position ? top.Value : form.Top,
+                    size ? width.Value : form.Width,
+                    size ? height.Value : form.Height);
             ForceFormOnScreen(form);
             if(restore_size && String.Equals(windowState,"Maximized",StringComparison.OrdinalIgnoreCase))
                 form.WindowState=FormWindowState.Maximized;
+            BindFormGeometry(form, tablename);
         }
 
         public static void ForceFormOnScreen(Form f)
         {
-            Screen[] screens = Screen.AllScreens;
-            bool on_screen = false;
-
-            int left = 0, right = 0, top = 0, bottom = 0;
-
-            for (int i = 0; i < screens.Length; i++)
+            // Test real monitor work areas, not their bounding rectangle (which
+            // can include empty space in an irregular multi-monitor arrangement).
+            Rectangle bounds = f.Bounds;
+            Rectangle grab = new Rectangle(bounds.Left, bounds.Top,
+                Math.Max(1, bounds.Width), Math.Min(32, Math.Max(1, bounds.Height)));
+            foreach (Screen screen in Screen.AllScreens)
             {
-                if (screens[i].Bounds.Left < left)
-                    left = screens[i].Bounds.Left;
-
-                if (screens[i].Bounds.Top < top)
-                    top = screens[i].Bounds.Top;
-
-                if (screens[i].Bounds.Bottom > bottom)
-                    bottom = screens[i].Bounds.Bottom;
-
-                if (screens[i].Bounds.Right > right)
-                    right = screens[i].Bounds.Right;
+                Rectangle visible = Rectangle.Intersect(grab, screen.WorkingArea);
+                if (visible.Width >= Math.Min(48, grab.Width) &&
+                    visible.Height >= Math.Min(16, grab.Height)) return;
             }
 
-            if (f.Left > left &&
-                f.Top > top &&
-                f.Right < right &&
-                f.Bottom < bottom)
-                on_screen = true;
-
-            if (!on_screen)
-            {
-                //f.Location = new Point(0, 0);
-
-                if (f.Left < left)
-                    f.Left = left;
-
-                if (f.Top < top)
-                    f.Top = top;
-
-                if (f.Bottom > bottom)
-                {
-                    if ((f.Top - (f.Bottom - bottom)) >= top)
-                        f.Top -= (f.Bottom - bottom);
-                    else f.Top = 0;
-                }
-
-                if (f.Right > right)
-                {
-                    if ((f.Left - (f.Right - right)) >= left)
-                        f.Left -= (f.Right - right);
-                    else f.Left = 0;
-                }
-            }
+            Rectangle area = Screen.FromRectangle(bounds).WorkingArea;
+            int x = Math.Max(area.Left, Math.Min(area.Right - Math.Min(bounds.Width, area.Width), bounds.Left));
+            int y = Math.Max(area.Top, Math.Min(area.Bottom - Math.Min(bounds.Height, area.Height), bounds.Top));
+            f.Location = new Point(x, y);
         }
 
         public static void TabControlInsert(TabControl tc, TabPage tp, int index)

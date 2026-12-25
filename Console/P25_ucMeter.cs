@@ -112,6 +112,7 @@ namespace PowerSDR
             pbGrab.Hide();
         }
 
+        private Rectangle p56GeometryStart;
         private bool _dragging = false;
         private bool _resizing = false;
         private bool _floating = false;
@@ -181,6 +182,7 @@ namespace PowerSDR
         }
         private void pnlBar_MouseDown(object sender, MouseEventArgs e)
         {
+            p56GeometryStart = P56Geometry();
             if (_floating)
             {
                 _point = Parent.PointToClient(Cursor.Position);
@@ -201,10 +203,12 @@ namespace PowerSDR
 
         private void pnlBar_MouseUp(object sender, MouseEventArgs e)
         {
+            bool moved = _dragging;
             _point = Point.Empty;
             _dragging = false;
             hideToolTip();
             DockedMoved?.Invoke(this, e);
+            if (moved) P56SaveGeometry();
         }
 
         private void pnlBar_MouseMove(object sender, MouseEventArgs e)
@@ -276,6 +280,7 @@ namespace PowerSDR
 
         private void pbGrab_MouseDown(object sender, MouseEventArgs e)
         {
+            p56GeometryStart = P56Geometry();
             _clientPos = Parent.PointToClient(Cursor.Position);
             _size.Width = this.Size.Width;
             _size.Height = this.Size.Height;
@@ -285,11 +290,30 @@ namespace PowerSDR
 
         private void pbGrab_MouseUp(object sender, MouseEventArgs e)
         {
+            bool resized = _resizing;
             _clientPos = Point.Empty;
             _resizing = false;
             hideToolTip();
             forceResize();
+            if (resized) P56SaveGeometry();
         }
+        private Rectangle P56Geometry()
+        {
+            return _floating && Parent != null ? Parent.Bounds : Bounds;
+        }
+
+        private void P56SaveGeometry()
+        {
+            if (_console == null || P56Geometry() == p56GeometryStart) return;
+            try { _console.P27SaveMetersConfiguration(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("Meter geometry could not be saved: " + ex);
+                MessageBox.Show(this, "Meter geometry could not be saved:\n" + ex.Message,
+                    "PowerSDR", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private void forceResize(bool shrink = false)
         {
             _resizing = true;

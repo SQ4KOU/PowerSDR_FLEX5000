@@ -27,6 +27,7 @@ namespace PowerSDR
         private Point p51Rx2StripStart;
         private Size p51LastSize;
         private Size p51UserSizeOffset;
+        private Size p51ActualUserSize;
         private readonly Dictionary<Control, Rectangle> p51ChildStart =
             new Dictionary<Control, Rectangle>();
 
@@ -34,35 +35,38 @@ namespace PowerSDR
         {
             if (p51Ready) return;
             p51UserSizeOffset = P51LoadSizeOffset();
+            p51ActualUserSize = P51ReadSize("DisplaySize/");
             p51Ready = true;
 
             // The parent/picture sizes are changed together. The original
             // picDisplay_Resize callback reinitializes the native renderer.
-            if (p51UserSizeOffset != Size.Empty)
+            if (p51UserSizeOffset != Size.Empty || p51ActualUserSize != Size.Empty)
             {
                 P51Snapshot();
                 P51SetBounds(new Rectangle(
                     panelDisplay.Location,
                     new Size(
-                        Math.Max(P51MinWidth, panelDisplay.Width + p51UserSizeOffset.Width),
-                        Math.Max(P51MinHeight, panelDisplay.Height + p51UserSizeOffset.Height))));
+                        Math.Max(P51MinWidth, p51ActualUserSize.IsEmpty ? panelDisplay.Width + p51UserSizeOffset.Width : p51ActualUserSize.Width),
+                        Math.Max(P51MinHeight, p51ActualUserSize.IsEmpty ? panelDisplay.Height + p51UserSizeOffset.Height : p51ActualUserSize.Height))));
             }
 
-            panelDisplay.SizeChanged += P51NativeDisplaySizeChanged;
-            picDisplay.SizeChanged += P51NativeDisplaySizeChanged;
+            if (p51UserSizeOffset != Size.Empty || p51ActualUserSize != Size.Empty)
+                p51ActualUserSize = panelDisplay.Size;
             System.Diagnostics.Debug.WriteLine("P51 bandscope resize enabled.");
         }
 
-        private Size P51LoadSizeOffset()
+        private Size P51LoadSizeOffset() { return P51ReadSize("Display/"); }
+
+        private Size P51ReadSize(string prefix)
         {
             ArrayList vars = DB.GetVars(P51SizeTable);
             if (vars == null) return Size.Empty;
             foreach (object entry in vars)
             {
                 string row = entry as string;
-                if (row == null || !row.StartsWith("Display/", StringComparison.Ordinal))
+                if (row == null || !row.StartsWith(prefix, StringComparison.Ordinal))
                     continue;
-                string[] parts = row.Substring(8).Split(',');
+                string[] parts = row.Substring(prefix.Length).Split(',');
                 int w, h;
                 if (parts.Length != 2 ||
                     !Int32.TryParse(parts[0], NumberStyles.Integer,
@@ -77,14 +81,15 @@ namespace PowerSDR
             return Size.Empty;
         }
 
-        private void P51SaveSizeOffset()
+        private ArrayList P51SizeRows()
         {
             ArrayList rows = new ArrayList();
             rows.Add("Display/" +
                 p51UserSizeOffset.Width.ToString(CultureInfo.InvariantCulture) + "," +
                 p51UserSizeOffset.Height.ToString(CultureInfo.InvariantCulture));
-            DB.ReplaceVars(P51SizeTable, ref rows);
-            DB.Update();
+            if (p51ActualUserSize != Size.Empty)
+                rows.Add("DisplaySize/" + p51ActualUserSize.Width.ToString(CultureInfo.InvariantCulture) + "," + p51ActualUserSize.Height.ToString(CultureInfo.InvariantCulture));
+            return rows;
         }
 
         private void P51Snapshot()
@@ -105,6 +110,7 @@ namespace PowerSDR
             int dw = bounds.Width - p51BoundsStart.Width;
             int dh = bounds.Height - p51BoundsStart.Height;
             p51ApplyingSize = true;
+            bool previous = p50Applying;
             p50Applying = true;
             try
             {
@@ -165,56 +171,24 @@ namespace PowerSDR
             }
             finally
             {
-                p50Applying = false;
+                p50Applying = previous;
                 p51ApplyingSize = false;
             }
         }
 
-        private void P51NativeDisplaySizeChanged(object sender, EventArgs e)
-        {
-            if (!p51Ready || p51ApplyingSize || p51Resizing ||
-                p51UserSizeOffset == Size.Empty)
-                return;
-
-            Control changed = sender as Control;
-            if (changed == null) return;
-            p51ApplyingSize = true;
-            try
-            {
-                // KE9NS recalculates both sizes when its main form changes.
-                // Reinstate the user's delta on each native assignment.
-                changed.Size = new Size(
-                    Math.Max(changed == panelDisplay ? P51MinWidth : 100,
-                        changed.Width + p51UserSizeOffset.Width),
-                    Math.Max(changed == panelDisplay ? P51MinHeight : 100,
-                        changed.Height + p51UserSizeOffset.Height));
-            }
-            finally { p51ApplyingSize = false; }
-        }
-
-        // Called once after the native KE9NS ResizeConsole() has laid out
-        // the screen. It repositions the original bottom controls relative
-        // to the user's saved extra display size, with no renderer changes.
+        // ResizeConsole assigns native panel/picture geometry and child positions.
+        // Apply the custom size exactly once, after all native assignments.
         private void P51AfterNativeConsoleResize()
         {
-            if (!p51Ready || p51Resizing ||
-                p51ApplyingSize || p51UserSizeOffset == Size.Empty)
+            if (!p51Ready || p51Resizing || p51ApplyingSize ||
+                p51ActualUserSize == Size.Empty)
                 return;
 
-            Rectangle actualBounds = panelDisplay.Bounds;
             P51Snapshot();
-            // Native panel/picture SizeChanged already restored the P51
-            // width/height offsets. Only the native child/strip layout needs
-            // the same delta. Use P51SetBounds to align the existing controls.
-            p51BoundsStart = new Rectangle(
-                actualBounds.Location,
-                new Size(
-                    Math.Max(1, actualBounds.Width - p51UserSizeOffset.Width),
-                    Math.Max(1, actualBounds.Height - p51UserSizeOffset.Height)));
-            p51ImageStart = new Size(
-                Math.Max(1, picDisplay.Width - p51UserSizeOffset.Width),
-                Math.Max(1, picDisplay.Height - p51UserSizeOffset.Height));
-            P51SetBounds(actualBounds);
+            P51SetBounds(new Rectangle(panelDisplay.Location, p51ActualUserSize));
+            P50MoveGroup displayGroup;
+            if (p50PanelGroups.TryGetValue(panelDisplay, out displayGroup) && displayGroup.Custom)
+                P50RestoreGroup(displayGroup);
         }
 
         // Invoked first by the already installed P50 mouse filter.
@@ -310,6 +284,7 @@ namespace PowerSDR
             p51ChildStart.Clear();
             if (!changed) return;
 
+            p51ActualUserSize = final.Size;
             p51UserSizeOffset = new Size(
                 p51UserSizeOffset.Width + final.Width - p51BoundsStart.Width,
                 p51UserSizeOffset.Height + final.Height - p51BoundsStart.Height);
@@ -322,12 +297,13 @@ namespace PowerSDR
                 displayGroup.Offset = new Point(
                     displayGroup.Offset.X + final.Left - p51BoundsStart.Left,
                     displayGroup.Offset.Y + final.Top - p51BoundsStart.Top);
+                if (final.Location != p51BoundsStart.Location) displayGroup.Custom = true;
+                if (displayGroup.Custom) P50CaptureGroup(displayGroup);
             }
 
             try
             {
                 P50StoreOffsets();
-                P51SaveSizeOffset();
             }
             catch (Exception ex)
             {

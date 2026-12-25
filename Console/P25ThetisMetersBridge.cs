@@ -291,16 +291,12 @@ namespace PowerSDR
 
             // P28 replace-all semantics remain authoritative: removed containers,
             // meter items and settings cannot resurrect from stale database rows.
-            DB.ReplaceVars("SQ4KOU_ThetisMeters", ref a);
-
-            // Keep native Thetis per-window form tables current too, so older
-            // databases/builds remain a valid migration/fallback path.
-            MeterManager.P47SaveLegacyWindowTables();
-
-            // P48: persist the meter transaction to the actual XML database NOW.
-            // This removes shutdown-order dependency and makes closing the
-            // Meters/Gadgets configuration window an actual save point.
-            DB.Update();
+            var tables = new System.Collections.Generic.Dictionary<string, ArrayList> {
+                { "SQ4KOU_ThetisMeters", a }
+            };
+            // Legacy and authoritative geometry are committed in the same XML write.
+            MeterManager.P47AppendLegacyWindowTables(tables);
+            DB.ReplaceVarsAndWrite(tables);
 
             System.Diagnostics.Debug.WriteLine("P48 Meters/Gadgets persistence saved and flushed: " + audit);
         }

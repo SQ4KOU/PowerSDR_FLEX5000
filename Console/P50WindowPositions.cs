@@ -16,6 +16,7 @@ namespace PowerSDR
             internal readonly string Name;
             internal readonly List<Control> Controls = new List<Control>();
             internal Point Offset;
+            internal bool Custom;
 
             internal P50MoveGroup(string name, Point offset)
             {
@@ -45,6 +46,8 @@ namespace PowerSDR
         private readonly List<P50MoveGroup> p50Groups = new List<P50MoveGroup>();
         private readonly Dictionary<Control, Point> p50DragOrigins =
             new Dictionary<Control, Point>();
+
+        private readonly Dictionary<Control, Point> p50UserLocations = new Dictionary<Control, Point>();
 
         private P50MouseFilter p50Filter;
         private P50MoveGroup p50ActiveGroup;
@@ -94,7 +97,11 @@ namespace PowerSDR
             P50AddGroup("DisplaySplit", saved, grpDisplaySplit);
             P50AddGroup("RX2_Mixer", saved, panelRX2Mixer);
             P50AddGroup("MultiRX", saved, panelMultiRX);
-            P50AddGroup("Squelch", saved, picSquelch, ptbSquelch);
+            P50AddGroup("Squelch", saved, chkSquelch, picSquelch, ptbSquelch);
+            P50AddGroup("Power", saved, chkPower);
+            P50AddGroup("RX2_Enable", saved, chkRX2);
+            P50AddGroup("BCI", saved, chkBCI);
+            P50AddGroup("IIC", saved, checkBoxIICPTT, checkBoxIICON);
             P50AddGroup("RX2_Squelch", saved, picRX2Squelch, ptbRX2Squelch);
             P50AddGroup("RX2_RF", saved, ptbRX2RF, lblRX2RF);
             P50AddGroup("RX2_BandOptions", saved,
@@ -121,8 +128,28 @@ namespace PowerSDR
             foreach (Control panel in p50PanelGroups.Keys)
                 panel.LocationChanged += P50NativePanelLocationChanged;
 
-            // Add P51 size restoration after P50 has restored panel positions.
+            // Restore legacy offsets first, then resize, then restore exact P56 locations.
             P51InitBandscopeResize();
+            p50Applying = true;
+            try
+            {
+                foreach (P50MoveGroup group in p50Groups)
+                {
+                    group.Custom = group.Offset != Point.Empty;
+                    foreach (Control panel in group.Controls)
+                    {
+                        Point actual;
+                        if (saved.TryGetValue("Control." + panel.Name, out actual))
+                        {
+                            group.Custom = true;
+                            panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                            panel.Location = actual;
+                        }
+                    }
+                    if (group.Custom) P50CaptureGroup(group);
+                }
+            }
+            finally { p50Applying = false; }
             p50Filter = new P50MouseFilter(this);
             Application.AddMessageFilter(p50Filter);
             Disposed += delegate(object sender, EventArgs e)
@@ -202,29 +229,54 @@ namespace PowerSDR
                 rows.Add(group.Name + "/" +
                     group.Offset.X.ToString(CultureInfo.InvariantCulture) + "," +
                     group.Offset.Y.ToString(CultureInfo.InvariantCulture));
+                if (group.Custom)
+                    foreach (Control panel in group.Controls)
+                        rows.Add("Control." + panel.Name + "/" + panel.Left.ToString(CultureInfo.InvariantCulture) + "," + panel.Top.ToString(CultureInfo.InvariantCulture));
             }
-            DB.ReplaceVars(P50DatabaseTable, ref rows);
-            DB.Update();
+            DB.ReplaceVarsAndWrite(new Dictionary<string, ArrayList> {
+                { P50DatabaseTable, rows }, { P51SizeTable, P51SizeRows() }
+            });
+        }
+
+        private void P50CaptureGroup(P50MoveGroup group)
+        {
+            foreach (Control panel in group.Controls)
+                p50UserLocations[panel] = panel.Location;
+        }
+
+        private void P50RestoreGroup(P50MoveGroup group)
+        {
+            bool previous = p50Applying;
+            p50Applying = true;
+            try
+            {
+                foreach (Control panel in group.Controls)
+                {
+                    Point position;
+                    if (p50UserLocations.TryGetValue(panel, out position) && panel.Parent == this)
+                        panel.Location = position;
+                }
+            }
+            finally { p50Applying = previous; }
         }
 
         private void P50NativePanelLocationChanged(object sender, EventArgs e)
         {
-            // Existing KE9NS layout code can reapply native panel positions,
-            // e.g. on a mode change. Preserve the user offset in that case.
-            if (p50Applying || p50ActiveGroup != null) return;
+            if (p50Applying || p50ActiveGroup != null || p51Resizing) return;
             Control panel = sender as Control;
             P50MoveGroup group;
+            Point position;
             if (panel == null || !p50PanelGroups.TryGetValue(panel, out group) ||
-                group.Offset == Point.Empty || panel.Parent != this)
+                !group.Custom || panel.Parent != this ||
+                !p50UserLocations.TryGetValue(panel, out position))
                 return;
 
+            // Native code may use either absolute assignments or relative moves.
+            // Never add a stored delta again to an already adjusted position.
+            bool previous = p50Applying;
             p50Applying = true;
-            try
-            {
-                panel.Location = new Point(
-                    panel.Left + group.Offset.X, panel.Top + group.Offset.Y);
-            }
-            finally { p50Applying = false; }
+            try { panel.Location = position; }
+            finally { p50Applying = previous; }
         }
 
         private bool P50FilterMouse(Message message)
@@ -326,6 +378,8 @@ namespace PowerSDR
             if (moved == null || delta == Point.Empty) return;
             moved.Offset = new Point(
                 moved.Offset.X + delta.X, moved.Offset.Y + delta.Y);
+            moved.Custom = true;
+            P50CaptureGroup(moved);
             try
             {
                 P50StoreOffsets();

@@ -105,7 +105,7 @@ namespace PowerSDR
             }
         }
 
-        internal static void P47SaveLegacyWindowTables()
+        internal static void P47AppendLegacyWindowTables(System.Collections.Generic.Dictionary<string, System.Collections.ArrayList> tables)
         {
             lock (_metersLock)
             {
@@ -117,7 +117,7 @@ namespace PowerSDR
                     // Keep the native Thetis/PowerSDR per-form table up to date as
                     // a compatibility and migration fallback. P47's authoritative
                     // geometry is also stored in SQ4KOU_ThetisMeters.
-                    Common.SaveForm(form, "MeterDisplay_" + kvp.Key);
+                    tables.Add("MeterDisplay_" + kvp.Key, Common.BuildFormSnapshot(form));
                 }
             }
         }
