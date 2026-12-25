@@ -1,0 +1,334 @@
+name: SQ4KOU P54 full installer
+on:
+  push:
+    branches: [feature/ke9ns-v3.0.0.15d-sq4kou-p54-full-installer]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Audit unchanged application sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='03158e9935794c2dc07840cf0be270df45dffaa7'
+          $changed=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0 -or @($changed | Where-Object {$_ -ne '.github/workflows/p54-full-installer.yml'}).Count){throw "Unexpected changes: $changed"}
+          git diff --check $base HEAD
+          if($LASTEXITCODE -ne 0){throw 'Source audit failed'}
+          Write-Host '[PASS] P54 application source unchanged; packaging only'
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerSDR-P52-SDR1000-USB-test
+          run-id: 51793913659
+          github-token: ${{ github.token }}
+          path: previous
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerSDR-P54-options-persistence-fix
+          run-id: 51805024274
+          github-token: ${{ github.token }}
+          path: p54
+      - name: Extract verified runtime and pin P54 binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'p54-installer'
+          $audit=Join-Path $env:GITHUB_WORKSPACE 'p54-installer-audit'
+          $stage=Join-Path $env:RUNNER_TEMP 'p54-payload'
+          New-Item -ItemType Directory -Force $out,$audit,$stage | Out-Null
+          "OUT=$out","AUDIT=$audit" | Out-File $env:GITHUB_ENV -Append
+          $old=Get-ChildItem previous -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          if(!$old -or (Get-FileHash $old.FullName).Hash -ne 'F81D9EA82C6C7D9DFCF4F7C4A0C519F9EFC126B71BFC2E260ACD0C26063AB626'){throw 'P52 MSI hash mismatch'}
+          $p=Start-Process msiexec.exe -ArgumentList @('/a',('"{0}"' -f $old.FullName),'/qn',('TARGETDIR="{0}"' -f $stage),'/L*v',('"{0}"' -f (Join-Path $audit 'EXTRACT.log'))) -Wait -PassThru
+          if($p.ExitCode -ne 0){throw "Extraction failed: $($p.ExitCode)"}
+          $exe=Get-ChildItem $stage -Recurse -File -Filter PowerSDR.exe | Select-Object -First 1
+          if(!$exe -or (Get-FileHash $exe.FullName).Hash -ne '30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'){throw 'P52 EXE mismatch'}
+          $app=$exe.Directory.FullName
+          $p54=Get-ChildItem p54 -Recurse -File -Filter PowerSDR.exe | Select-Object -First 1
+          $hash='26602783DDA53C10F633141B0967FF2032155178795AC10A9826043083E05DC7'
+          if(!$p54 -or (Get-FileHash $p54.FullName).Hash -ne $hash){throw 'P54 EXE mismatch'}
+          $before=Get-ChildItem $app -File -Recurse | Where-Object {$_.FullName -ne $exe.FullName} | Get-FileHash
+          Copy-Item $p54.FullName $exe.FullName -Force
+          foreach($file in $before){if((Get-FileHash $file.Path).Hash -ne $file.Hash){throw "Unexpected runtime change: $($file.Path)"}}
+          if((Get-FileHash $exe.FullName).Hash -ne $hash){throw 'P54 staging failed'}
+          # Sdr1kUsb.dll is a private user-provided library: never commit/upload it to public GitHub.
+          # The companion libusb0.dll must be in the program directory for clean installation.
+          $libusb=Join-Path $app 'libusb0.dll'
+          if(!(Test-Path $libusb)){
+            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/UB6YDA/PowerSDR-2.8.0-SDR-1000/46bd2361bfc4c100b8ca1f32b23ce0dbb97f785c/bin/Release/libusb0.dll' -OutFile $libusb
+            if((git hash-object $libusb).Trim() -ne 'ae27938a22465619d096bb826423045285446614'){throw 'Pinned public libusb0.dll mismatch'}
+            Write-Host '[PASS] Added pinned public libusb0.dll companion from UB6YDA repository'
+          }
+          Write-Host "LIBUSB_SHA256=$((Get-FileHash $libusb).Hash)"
+          foreach($name in @('PowerSDR.exe','PowerMate.dll','DttSP.dll','wdsp.dll','rnnoise.dll','specbleach.dll','libfftw3-3.dll','libfftw3f-3.dll','onnxruntime.dll','onnxruntime_providers_shared.dll','CATstructs.xml','libusb0.dll')){
+            if(!(Test-Path (Join-Path $app $name))){throw "Missing required runtime: $name"}
+          }
+          "PAYLOAD=$app","OLD_MSI=$($old.FullName)","P54_HASH=$hash" | Out-File $env:GITHUB_ENV -Append
+          Get-ChildItem $app -File -Recurse | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $($_.FullName.Substring($app.Length+1))" } | Set-Content (Join-Path $audit 'PAYLOAD_SHA256.txt')
+          "P54_SOURCE=03158e9935794c2dc07840cf0be270df45dffaa7","P54_EXE_SHA256=$hash","P52_RUNTIME_VERIFIED=PASS","PUBLIC_GITHUB_CONTAINS_NO_PRIVATE_USB_DLL=YES" | Set-Content (Join-Path $audit 'MANIFEST.txt')
+          Copy-Item (Join-Path $p54.Directory.FullName 'REGRESSION.log') (Join-Path $audit 'P54_REGRESSION.log')
+          Write-Host '[PASS] P52 runtime unchanged, exact tested P54 executable staged'
+      - name: Build full MSI installer and bootstrap
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $app=$env:PAYLOAD
+          $out=$env:OUT
+          $audit=$env:AUDIT
+          $candle=Get-Command candle.exe -ErrorAction SilentlyContinue
+          if(!$candle){$candle=Get-ChildItem 'C:\Program Files (x86)' -Recurse -Filter candle.exe -ErrorAction SilentlyContinue | Select-Object -First 1}
+          if(!$candle){
+            choco install wixtoolset -y --no-progress
+            if($LASTEXITCODE -ne 0){throw 'WiX installation failed'}
+            $candle=Get-ChildItem 'C:\Program Files (x86)' -Recurse -Filter candle.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if(!$candle){throw 'WiX 3 missing'}
+          $wix=Split-Path ($candle.Source ?? $candle.FullName) -Parent
+          $work=Join-Path $env:RUNNER_TEMP 'p54-wix'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Push-Location $work
+          try{
+            & "$wix\heat.exe" dir $app -cg AppFiles -dr INSTALLFOLDER -gg -scom -sreg -sfrag -srd -var var.SourceDir -out Harvest.wxs
+            if($LASTEXITCODE -ne 0){throw 'heat failed'}
+            @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*" Name="PowerSDR SQ4KOU P54" Language="1033" Version="3.0.19" Manufacturer="FlexRadio Systems / KE9NS / SQ4KOU" UpgradeCode="F8970234-B628-4483-A44F-31DC38F65A01">
+              <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x86"/>
+              <MajorUpgrade DowngradeErrorMessage="A newer version of PowerSDR SQ4KOU is installed."/>
+              <MediaTemplate EmbedCab="yes"/>
+              <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+              <UIRef Id="WixUI_InstallDir"/>
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFilesFolder"><Directory Id="FlexRadioDir" Name="FlexRadio Systems"><Directory Id="INSTALLFOLDER" Name="PowerSDR SQ4KOU P52 USB Test">
+                  <Component Id="InstallLocation" Guid="*">
+                    <RegistryValue Root="HKLM" Key="Software\SQ4KOU\PowerSDR-P54" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+                  </Component>
+                </Directory></Directory></Directory>
+                <Directory Id="ProgramMenuFolder"><Directory Id="SQ4KOUMenu" Name="PowerSDR SQ4KOU P54">
+                  <Component Id="MenuShortcut" Guid="*">
+                    <Shortcut Id="PowerSDRMenu" Name="PowerSDR SQ4KOU P54" Target="[INSTALLFOLDER]PowerSDR.exe" WorkingDirectory="INSTALLFOLDER"/>
+                    <RemoveFolder Id="RemoveMenu" On="uninstall"/>
+                    <RegistryValue Root="HKCU" Key="Software\SQ4KOU\PowerSDRP54" Name="Menu" Type="integer" Value="1" KeyPath="yes"/>
+                  </Component>
+                </Directory></Directory>
+                <Directory Id="DesktopFolder">
+                  <Component Id="DesktopShortcut" Guid="*">
+                    <Shortcut Id="PowerSDRDesktop" Name="PowerSDR SQ4KOU P54" Target="[INSTALLFOLDER]PowerSDR.exe" WorkingDirectory="INSTALLFOLDER"/>
+                    <RegistryValue Root="HKCU" Key="Software\SQ4KOU\PowerSDRP54" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+                  </Component>
+                </Directory>
+              </Directory>
+              <Feature Id="MainFeature" Title="PowerSDR SQ4KOU" Level="1"><ComponentGroupRef Id="AppFiles"/><ComponentRef Id="InstallLocation"/><ComponentRef Id="MenuShortcut"/><ComponentRef Id="DesktopShortcut"/></Feature>
+            </Product>
+          </Wix>
+          '@ | Set-Content Product.wxs -Encoding utf8
+            $msi=Join-Path $out 'PowerSDR-SQ4KOU-3.0.0.15d-P54-x86.msi'
+            & "$wix\candle.exe" -arch x86 "-dSourceDir=$app" -ext WixUIExtension Product.wxs Harvest.wxs
+            if($LASTEXITCODE -ne 0){throw 'candle failed'}
+            & "$wix\light.exe" -ext WixUIExtension -out $msi Product.wixobj Harvest.wixobj
+            if($LASTEXITCODE -ne 0){throw 'light failed'}
+            Copy-Item Product.wxs,Harvest.wxs $audit
+            "MSI=$msi" | Out-File $env:GITHUB_ENV -Append
+            Write-Host "MSI_SHA256=$((Get-FileHash $msi).Hash)"
+          } finally{Pop-Location}
+          $src=Join-Path $work 'Setup.cs'
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          using System.Reflection;
+          using System.Security.Cryptography;
+          using System.Text;
+          using System.Windows.Forms;
+          using Microsoft.Win32;
+          internal static class Setup
+          {
+              static string Hex(byte[] data) { return BitConverter.ToString(data).Replace("-",""); }
+              static string Hash(string path) { using(var f=File.OpenRead(path)) using(var h=SHA256.Create()) return Hex(h.ComputeHash(f)); }
+              static void Extract(BinaryReader r,long size,string path,string hash)
+              {
+                  if(size<=0) throw new InvalidDataException("Invalid package size");
+                  byte[] buf=new byte[1048576];
+                  using(var o=File.Create(path))
+                  {
+                      while(size>0)
+                      {
+                          int n=r.Read(buf,0,(int)Math.Min(size,buf.Length));
+                          if(n<=0)throw new EndOfStreamException();
+                          o.Write(buf,0,n);size-=n;
+                      }
+                  }
+                  if(Hash(path)!=hash)throw new InvalidDataException("Package SHA-256 mismatch: "+Path.GetFileName(path));
+              }
+              [STAThread] static int Main(string[] args)
+              {
+                  bool quiet=Array.Exists(args, x=>String.Equals(x,"/quiet",StringComparison.OrdinalIgnoreCase));
+                  string temp=Path.Combine(Path.GetTempPath(),"SQ4KOU-P54-"+Guid.NewGuid().ToString("N"));
+                  try
+                  {
+                      Directory.CreateDirectory(temp);
+                      string msi=Path.Combine(temp,"PowerSDR-SQ4KOU-P54.msi");
+                      string dll=Path.Combine(temp,"Sdr1kUsb.dll");
+                      string dllHash;
+                      using(var f=File.OpenRead(Assembly.GetExecutingAssembly().Location))
+                      using(var r=new BinaryReader(f))
+                      {
+                          if(f.Length<88)throw new InvalidDataException("Incomplete installer");
+                          f.Seek(-88,SeekOrigin.End);
+                          if(Encoding.ASCII.GetString(r.ReadBytes(8))!="P54SET01")throw new InvalidDataException("Incomplete installer");
+                          long m=r.ReadInt64(),d=r.ReadInt64();
+                          string mh=Hex(r.ReadBytes(32));dllHash=Hex(r.ReadBytes(32));
+                          if(m<=0 || d<=0 || m>f.Length-88 || d>f.Length-88-m)throw new InvalidDataException("Invalid installer payload");
+                          f.Position=f.Length-88-m-d;
+                          Extract(r,m,msi,mh);Extract(r,d,dll,dllHash);
+                      }
+                      using(var p=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"msiexec.exe"),"/i \""+msi+"\" /norestart"+(quiet?" /qn":"")) { UseShellExecute=false }))
+                      {
+                          p.WaitForExit();
+                          if(p.ExitCode==1602)return p.ExitCode;
+                          if(p.ExitCode!=0 && p.ExitCode!=3010)throw new InvalidOperationException("Windows Installer error: "+p.ExitCode);
+                          string dir;
+                          using(var root=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry32))
+                          using(var key=root.OpenSubKey(@"Software\SQ4KOU\PowerSDR-P54"))
+                          {
+                              dir=key==null?null:key.GetValue("InstallDir") as string;
+                          }
+                          if(String.IsNullOrEmpty(dir) || !Directory.Exists(dir))throw new InvalidOperationException("Cannot locate installed PowerSDR");
+                          if(Hash(Path.Combine(dir,"PowerSDR.exe"))!="26602783DDA53C10F633141B0967FF2032155178795AC10A9826043083E05DC7")throw new InvalidDataException("Installed PowerSDR executable does not match P54");
+                          string target=Path.Combine(dir,"Sdr1kUsb.dll");
+                          // Preserve a previously installed working adapter library.
+                          if(!File.Exists(target))
+                          {
+                              File.Copy(dll,target,false);
+                              if(Hash(target)!=dllHash)throw new InvalidDataException("USB library copy failed verification");
+                          }
+                          if(!quiet)MessageBox.Show("PowerSDR P54 installed. Existing radio and audio settings were not changed.", "PowerSDR SQ4KOU P54", MessageBoxButtons.OK,MessageBoxIcon.Information);
+                          return p.ExitCode;
+                      }
+                  }
+                  catch(Exception e)
+                  {
+                      if(!quiet)MessageBox.Show(e.Message,"PowerSDR P54 installation failed",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                      else File.WriteAllText(Path.Combine(Path.GetTempPath(),"SQ4KOU-P54-setup-error.txt"),e.ToString());
+                      return 1;
+                  }
+                  finally { try { Directory.Delete(temp,true); } catch {} }
+              }
+          }
+          '@ | Set-Content $src -Encoding UTF8
+          $manifest=Join-Path $work 'Setup.manifest'
+          @'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security></trustInfo>
+          </assembly>
+          '@ | Set-Content $manifest -Encoding UTF8
+          $csc=Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+          $stub=Join-Path $out 'P54SetupStub.exe'
+          & $csc /nologo /target:winexe /platform:x86 /reference:System.Windows.Forms.dll "/win32manifest:$manifest" "/out:$stub" $src
+          if($LASTEXITCODE -ne 0){throw 'Setup bootstrap compiler failed'}
+          Copy-Item $src,$manifest $audit
+          "STUB=$stub" | Out-File $env:GITHUB_ENV -Append
+          Write-Host "STUB_SHA256=$((Get-FileHash $stub).Hash)"
+      - name: Verify real MSI clean install and upgrade using a non-private test payload
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $audit=$env:AUDIT
+          $wi=New-Object -ComObject WindowsInstaller.Installer
+          $db=$wi.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$wi,@($env:MSI,0))
+          foreach($table in @('Dialog','Control','InstallUISequence','Shortcut','Upgrade','File')){
+            $query='SELECT * FROM '+[char]96+$table+[char]96
+            $view=$db.GetType().InvokeMember('OpenView','InvokeMethod',$null,$db,@($query))
+            $view.GetType().InvokeMember('Execute','InvokeMethod',$null,$view,$null) | Out-Null
+            $rec=$view.GetType().InvokeMember('Fetch','InvokeMethod',$null,$view,$null)
+            if(!$rec){throw "Empty MSI table $table"}
+            Write-Host "[PASS] MSI table $table"
+            $view.GetType().InvokeMember('Close','InvokeMethod',$null,$view,$null) | Out-Null
+          }
+          [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db)
+          $testDll=Join-Path $env:RUNNER_TEMP 'test-adapter.dll'
+          [IO.File]::WriteAllBytes($testDll,[Text.Encoding]::ASCII.GetBytes('PUBLIC TEST PAYLOAD - NOT AN SDR LIBRARY'))
+          $testSetup=Join-Path $env:RUNNER_TEMP 'P54-test-setup.exe'
+          $stream=[IO.File]::Create($testSetup)
+          try{
+            foreach($f in @($env:STUB,$env:MSI,$testDll)){
+              $s=[IO.File]::OpenRead($f)
+              try{$s.CopyTo($stream)}finally{$s.Dispose()}
+            }
+            $bw=New-Object IO.BinaryWriter($stream)
+            $bw.Write([Text.Encoding]::ASCII.GetBytes('P54SET01'))
+            $bw.Write([long](Get-Item $env:MSI).Length)
+            $bw.Write([long](Get-Item $testDll).Length)
+            foreach($f in @($env:MSI,$testDll)){
+              $h=[Security.Cryptography.SHA256]::Create()
+              $s=[IO.File]::OpenRead($f)
+              try{$bw.Write([byte[]]$h.ComputeHash($s))}finally{$s.Dispose();$h.Dispose()}
+            }
+            $bw.Flush()
+          }finally{$stream.Dispose()}
+          $app=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'FlexRadio Systems\PowerSDR SQ4KOU P52 USB Test'
+          $installed=Join-Path $app 'PowerSDR.exe'
+          $adapter=Join-Path $app 'Sdr1kUsb.dll'
+          $profile=Join-Path $env:APPDATA 'FlexRadio Systems\PowerSDR v3.0.0'
+          New-Item -ItemType Directory -Force $profile | Out-Null
+          $marker=Join-Path $profile 'P54_installer_test.xml'
+          '<Options><VAC>untouched</VAC></Options>' | Set-Content $marker
+          $profileHash=(Get-FileHash $marker).Hash
+          function Run-Setup {
+            $p=Start-Process $testSetup -ArgumentList '/quiet' -Wait -PassThru
+            if($p.ExitCode -notin @(0,3010)){
+              Get-Content (Join-Path $env:TEMP 'SQ4KOU-P54-setup-error.txt') -ErrorAction SilentlyContinue
+              throw "Full setup failed: $($p.ExitCode)"
+            }
+            if(!(Test-Path $installed) -or (Get-FileHash $installed).Hash -ne $env:P54_HASH){throw 'Installed EXE mismatch'}
+            if((Get-FileHash $marker).Hash -ne $profileHash){throw 'Profile modified'}
+            $shortcut=Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\PowerSDR SQ4KOU P54\PowerSDR SQ4KOU P54.lnk'
+            if(!(Test-Path $shortcut)){throw 'Start menu shortcut missing'}
+            foreach($entry in Get-Content (Join-Path $env:AUDIT 'PAYLOAD_SHA256.txt')){
+              $parts=$entry -split '  ',2
+              $f=Join-Path $app $parts[1]
+              if(!(Test-Path $f) -or (Get-FileHash $f).Hash -ne $parts[0]){throw "Installed payload mismatch: $f"}
+            }
+            Write-Host '[PASS] exact P54 executable and every runtime file installed; profile unchanged; menu shortcut present'
+          }
+          Run-Setup
+          if((Get-FileHash $adapter).Hash -ne (Get-FileHash $testDll).Hash){throw 'Private-library installation path simulation failed'}
+          Write-Host '[PASS] clean install automatically adds adapter library'
+          $p=Start-Process msiexec.exe -ArgumentList @('/x',('"{0}"' -f $env:MSI),'/qn','/norestart','/L*v',('"{0}"' -f (Join-Path $audit 'UNINSTALL.log'))) -Wait -PassThru
+          if($p.ExitCode -notin @(0,3010)){throw "Uninstall test failed: $($p.ExitCode)"}
+          if(Test-Path $adapter){Remove-Item $adapter -Force}
+          $p=Start-Process msiexec.exe -ArgumentList @('/i',('"{0}"' -f $env:OLD_MSI),'/qn','/norestart','/L*v',('"{0}"' -f (Join-Path $audit 'P52_INSTALL.log'))) -Wait -PassThru
+          if($p.ExitCode -notin @(0,3010)){throw "P52 install failed: $($p.ExitCode)"}
+          if((Get-FileHash $installed).Hash -ne '30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'){throw 'P52 install hash mismatch'}
+          'EXISTING WORKING ADAPTER - sentinel' | Set-Content $adapter
+          $existingHash=(Get-FileHash $adapter).Hash
+          # Simulate the already-patched P54/P52 installation on the user's PC.
+          Copy-Item (Join-Path $env:PAYLOAD 'PowerSDR.exe') $installed -Force
+          Run-Setup
+          if((Get-FileHash $adapter).Hash -ne $existingHash){throw 'Existing adapter library overwritten'}
+          Write-Host '[PASS] automatic major upgrade from P52, existing adapter library and profile retained'
+          "CLEAN_INSTALL=PASS","UPGRADE_P52=PASS","RUNTIME_HASHES=PASS","PROFILE_UNCHANGED=PASS","ADAPTER_PRESERVATION=PASS","BOOTSTRAP_TEST=PASS","PHYSICAL_RADIO_TEST=NOT_PERFORMED","MSI_SHA256=$((Get-FileHash $env:MSI).Hash)","STUB_SHA256=$((Get-FileHash $env:STUB).Hash)" | Add-Content (Join-Path $audit 'MANIFEST.txt')
+          Copy-Item (Join-Path $audit 'MANIFEST.txt') $env:OUT
+      - name: Upload verified public MSI and bootstrap components
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P54-full-installer-components
+          path: p54-installer/
+          if-no-files-found: error
+      - name: Upload packaging audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P54-full-installer-audit
+          path: p54-installer-audit/
+          if-no-files-found: error
