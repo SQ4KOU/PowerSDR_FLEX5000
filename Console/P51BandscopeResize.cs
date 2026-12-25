@@ -23,8 +23,6 @@ namespace PowerSDR
         private Point p51MouseStart;
         private Rectangle p51BoundsStart;
         private Size p51ImageStart;
-        private Point p51Rx1StripStart;
-        private Point p51Rx2StripStart;
         private Size p51LastSize;
         private Size p51UserSizeOffset;
         private Size p51ActualUserSize;
@@ -96,8 +94,6 @@ namespace PowerSDR
         {
             p51BoundsStart = panelDisplay.Bounds;
             p51ImageStart = picDisplay.Size;
-            p51Rx1StripStart = panelDisplay2.Location;
-            p51Rx2StripStart = panelRX2Display.Location;
             p51LastSize = panelDisplay.Size;
             p51ChildStart.Clear();
             foreach (Control child in panelDisplay.Controls)
@@ -153,17 +149,8 @@ namespace PowerSDR
                         c.Bounds = new Rectangle(x, y, w, h);
                     }
 
-                    // Native RX1/RX2 display selectors are SIBLINGS of
-                    // panelDisplay, not its children. P51 previously left
-                    // them behind the enlarged/moved waterfall.
-                    int moveX = bounds.Left - p51BoundsStart.Left;
-                    int moveY = bounds.Top - p51BoundsStart.Top;
-                    panelDisplay2.Location = new Point(
-                        p51Rx1StripStart.X + moveX + dw / 2,
-                        p51Rx1StripStart.Y + moveY + dh);
-                    panelRX2Display.Location = new Point(
-                        p51Rx2StripStart.X + moveX + (int)(dw * 0.383),
-                        p51Rx2StripStart.Y + moveY + dh);
+                    // P57: the RX1/RX2 display selectors are independent siblings.
+                    // Do not move them when resizing the spectrum.
                 }
                 finally { panelDisplay.ResumeLayout(false); }
                 p51LastSize = panelDisplay.Size;
@@ -180,15 +167,16 @@ namespace PowerSDR
         // Apply the custom size exactly once, after all native assignments.
         private void P51AfterNativeConsoleResize()
         {
-            if (!p51Ready || p51Resizing || p51ApplyingSize ||
-                p51ActualUserSize == Size.Empty)
-                return;
-
-            P51Snapshot();
-            P51SetBounds(new Rectangle(panelDisplay.Location, p51ActualUserSize));
-            P50MoveGroup displayGroup;
-            if (p50PanelGroups.TryGetValue(panelDisplay, out displayGroup) && displayGroup.Custom)
-                P50RestoreGroup(displayGroup);
+            if (!p51Ready || p51Resizing || p51ApplyingSize) return;
+            if (p51ActualUserSize != Size.Empty)
+            {
+                P51Snapshot();
+                P51SetBounds(new Rectangle(panelDisplay.Location, p51ActualUserSize));
+                P50MoveGroup displayGroup;
+                if (p50PanelGroups.TryGetValue(panelDisplay, out displayGroup) && displayGroup.Custom)
+                    P50RestoreGroup(displayGroup);
+            }
+            if (p50Filter != null) P57RecoverPrimaryPanels();
         }
 
         // Invoked first by the already installed P50 mouse filter.
@@ -303,7 +291,9 @@ namespace PowerSDR
 
             try
             {
+                P57RecoverPrimaryPanels();
                 P50StoreOffsets();
+                p57RecoveryPending = false;
             }
             catch (Exception ex)
             {

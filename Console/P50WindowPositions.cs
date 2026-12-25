@@ -57,12 +57,17 @@ namespace PowerSDR
         private bool p50Applying;
         private Rectangle p56MainBounds, p56SetupBounds;
         private FormWindowState p56MainState;
+        private readonly Dictionary<Control, Point> p57NativePrimary = new Dictionary<Control, Point>();
+        private bool p57RecoveryPending;
 
         internal void P50InitWindowPositions()
         {
             if (p50Filter != null) return;
 
             Dictionary<string, Point> saved = P50ReadOffsets();
+            P57MigrateDisplayGroups(saved);
+            foreach (Control primary in new Control[] { grpVFOA, grpVFOB, grpMultimeter, grpRX2Meter })
+                p57NativePrimary[primary] = primary.Location;
 
             // These are native, top-level WinForms panels, verified in
             // console.Designer.cs. Alternative band/mode panels move together.
@@ -89,10 +94,10 @@ namespace PowerSDR
 
             // P51 – remaining movable native control groups and the spectrum.
             // Distinct groups retain independent positions in the P50 table.
-            // These lower RX1/RX2 selector panels belong to the display.
-            // They must follow the waterfall when moving it.
-            P50AddGroup("BandscopeWaterfall", saved,
-                panelDisplay, panelDisplay2, panelRX2Display);
+            // P57: each display selector has its own independent saved position.
+            P50AddGroup("BandscopeWaterfall", saved, panelDisplay);
+            P50AddGroup("RX1_Display", saved, panelDisplay2);
+            P50AddGroup("RX2_Display", saved, panelRX2Display);
             P50AddGroup("VFO_Controls", saved, panelVFO);
             P50AddGroup("TS_Controls", saved, panelTS1);
             P50AddGroup("Radar", saved, panelTSRadar);
@@ -152,6 +157,8 @@ namespace PowerSDR
                 }
             }
             finally { p50Applying = false; }
+            P57RecoverPrimaryPanels();
+            P57CommitRecovery();
             p50Filter = new P50MouseFilter(this);
             Application.AddMessageFilter(p50Filter);
             P56BindStateGeometry();
@@ -175,7 +182,7 @@ namespace PowerSDR
         {
             p56MainBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             p56MainState = WindowState;
-            ResizeEnd += delegate { P56SaveStateGeometry(this, true); };
+            ResizeEnd += delegate { P56SaveStateGeometry(this, true); P57CommitRecovery(); };
             Resize += delegate
             {
                 if (WindowState != p56MainState && WindowState != FormWindowState.Minimized)
@@ -183,8 +190,8 @@ namespace PowerSDR
             };
             labelPowerSDR.MouseUp += delegate { P56SaveStateGeometry(this, true); };
             labelMove.MouseUp += delegate { P56SaveStateGeometry(this, true); };
-            labelSize.MouseUp += delegate { P56SaveStateGeometry(this, true); };
-            labelMax.Click += delegate { P56SaveStateGeometry(this, true); };
+            labelSize.MouseUp += delegate { P56SaveStateGeometry(this, true); P57CommitRecovery(); };
+            labelMax.Click += delegate { P56SaveStateGeometry(this, true); P57CommitRecovery(); };
             if (setupForm != null)
             {
                 Form setup = setupForm;
@@ -221,6 +228,92 @@ namespace PowerSDR
             {
                 System.Diagnostics.Debug.WriteLine("State window geometry save failed: " + ex);
                 MessageBox.Show(form, "Window geometry could not be saved:\n" + ex.Message,
+                    "PowerSDR", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        // Keep the old combined position for the first upgrade; exact per-control
+        // P56 coordinates are still restored later, and new independent keys win.
+        private static void P57MigrateDisplayGroups(Dictionary<string, Point> saved)
+        {
+            Point offset;
+            if (!saved.TryGetValue("BandscopeWaterfall", out offset)) return;
+            if (!saved.ContainsKey("RX1_Display")) saved["RX1_Display"] = offset;
+            if (!saved.ContainsKey("RX2_Display")) saved["RX2_Display"] = offset;
+        }
+
+        // A primary frequency display or S-meter must never be stranded outside
+        // the usable client area. Keep valid saved coordinates unchanged.
+        private static Point P57RecoverLocation(Rectangle bounds, Rectangle area, Point nativeLocation)
+        {
+            Rectangle visible = Rectangle.Intersect(bounds, area);
+            if (visible.Width >= Math.Min(48, bounds.Width) &&
+                visible.Height >= Math.Min(24, bounds.Height)) return bounds.Location;
+            Rectangle native = new Rectangle(nativeLocation, bounds.Size);
+            if (area.Contains(native)) return nativeLocation;
+            return new Point(
+                Math.Max(area.Left, Math.Min(area.Right - Math.Min(bounds.Width, area.Width), bounds.Left)),
+                Math.Max(area.Top, Math.Min(area.Bottom - Math.Min(bounds.Height, area.Height), bounds.Top)));
+        }
+
+        private void P57RecoverPrimaryPanels()
+        {
+            if (!Visible || WindowState == FormWindowState.Minimized || ClientSize.Width < 100 || ClientSize.Height < 100) return;
+            Rectangle area = ClientRectangle;
+            if (menuStrip1.Visible) area = Rectangle.FromLTRB(area.Left, Math.Max(area.Top, menuStrip1.Bottom), area.Right, area.Bottom);
+            foreach (Control primary in new Control[] { grpVFOA, grpVFOB, grpMultimeter, grpRX2Meter })
+            {
+                P50MoveGroup group;
+                Point nativeLocation;
+                // The Legacy Items choices and model-specific RX2 visibility remain authoritative.
+                if (primary == null || !primary.Visible || primary.Parent != this ||
+                    !p50PanelGroups.TryGetValue(primary, out group) ||
+                    !p57NativePrimary.TryGetValue(primary, out nativeLocation)) continue;
+
+                Point target = P57RecoverLocation(primary.Bounds, area, nativeLocation);
+                bool moved = target != primary.Location;
+                if (moved)
+                {
+                    Point delta = new Point(target.X - primary.Left, target.Y - primary.Top);
+                    bool previous = p50Applying;
+                    p50Applying = true;
+                    try
+                    {
+                        foreach (Control panel in group.Controls)
+                        {
+                            panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                            panel.Location = new Point(panel.Left + delta.X, panel.Top + delta.Y);
+                        }
+                    }
+                    finally { p50Applying = previous; }
+                    group.Offset = new Point(group.Offset.X + delta.X, group.Offset.Y + delta.Y);
+                    group.Custom = true;
+                    P50CaptureGroup(group);
+                    p57RecoveryPending = true;
+                }
+
+                // Preserve normal z-order except when an unrelated sibling
+                // completely covers a primary control and makes it unreachable.
+                bool obscured = false;
+                int index = Controls.GetChildIndex(primary);
+                for (int i = 0; i < index; i++)
+                {
+                    Control other = Controls[i];
+                    if (other.Visible && !group.Controls.Contains(other) && other.Bounds.Contains(primary.Bounds))
+                    { obscured = true; break; }
+                }
+                if (moved || obscured) primary.BringToFront();
+            }
+        }
+
+        private void P57CommitRecovery()
+        {
+            if (!p57RecoveryPending || DB.ds == null) return;
+            try { P50StoreOffsets(); p57RecoveryPending = false; }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("Recovered panel geometry could not be saved: " + ex);
+                MessageBox.Show(this, "Recovered panel geometry could not be saved:\n" + ex.Message,
                     "PowerSDR", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -414,15 +507,20 @@ namespace PowerSDR
             p50Applying = true;
             try
             {
-                foreach (Control panel in p50ActiveGroup.Controls)
-                {
-                    panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-                    Point start = p50DragOrigins[panel];
-                    panel.Location = new Point(start.X + delta.X, start.Y + delta.Y);
-                }
+                P57ApplyGroupDelta(p50ActiveGroup.Controls, p50DragOrigins, delta);
             }
             finally { p50Applying = false; }
             p50DragApplied = delta;
+        }
+
+        private static void P57ApplyGroupDelta(IEnumerable<Control> controls, Dictionary<Control, Point> origins, Point delta)
+        {
+            foreach (Control panel in controls)
+            {
+                panel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                Point start = origins[panel];
+                panel.Location = new Point(start.X + delta.X, start.Y + delta.Y);
+            }
         }
 
         private void P50FinishDrag()
@@ -441,7 +539,9 @@ namespace PowerSDR
             P50CaptureGroup(moved);
             try
             {
+                P57RecoverPrimaryPanels();
                 P50StoreOffsets();
+                p57RecoveryPending = false;
             }
             catch (Exception ex)
             {

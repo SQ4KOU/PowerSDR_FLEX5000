@@ -180,7 +180,11 @@ namespace PowerSDR
                     }
                     else
                     {
-                        c.Visible = p39NativeVisibility[c];
+                        // The three primary legacy panels are always native-visible
+                        // unless explicitly hidden by the user. Parent visibility
+                        // during startup/minimize must not become a permanent hide.
+                        c.Visible = c == grpVFOA || c == grpVFOB || c == grpMultimeter
+                            || p39NativeVisibility[c];
                     }
                 }
                 finally
