@@ -46,9 +46,15 @@ namespace PowerSDR
 
         #region Constructor
 
-        public RadioChoice(Console c)
+        public RadioChoice(Console c) : this(c, true)
+        {
+        }
+
+        // Test the same real dialog/selection path without starting hardware polling.
+        internal RadioChoice(Console c, bool pollHardware)
         {
             InitializeComponent();
+            Text = "PowerSDR SQ4KOU P55 - Available Radio Interfaces";
 
             console = c;
 
@@ -87,11 +93,16 @@ namespace PowerSDR
             dataGridView1.Columns.Add(btnColumnRemove);
 
 
-            Thread t = new Thread(new ThreadStart(PollRadios));
-            t.Name = "Poll Radios Thread";
-            t.Priority = ThreadPriority.Normal;
-            t.IsBackground = true;
-            t.Start();
+            dataGridView1.DataBindingComplete += delegate { UpdateButtons(); };
+            UpdateButtons();
+            if (pollHardware)
+            {
+                Thread t = new Thread(new ThreadStart(PollRadios));
+                t.Name = "Poll Radios Thread";
+                t.Priority = ThreadPriority.Normal;
+                t.IsBackground = true;
+                t.Start();
+            }
 
             timer_button_update.Enabled = true;
         }
@@ -116,21 +127,32 @@ namespace PowerSDR
             }
         }
 
+        // SDR-1000 is manually registered, not discovered by PAL/HID.
+        // Its usability is independent of the transient detected-radio flag.
+        private static bool CanUseRadio(Radio radio)
+        {
+            return radio != null && (radio.Model == Model.SDR1000 || radio.Present);
+        }
+
         private void UpdateButtons()
         {
-            if (dataGridView1 == null || dataGridView1.IsDisposed) return;
+            if (dataGridView1 == null || dataGridView1.IsDisposed ||
+                !dataGridView1.Columns.Contains("Use")) return;
 
             bool changed = false;
 
             foreach (DataGridViewRow row in dataGridView1.Rows)
             {
                 DataGridViewDisableButtonCell buttonCell =
-                    (DataGridViewDisableButtonCell)row.Cells["Use"];
+                    row.Cells["Use"] as DataGridViewDisableButtonCell;
+                if (buttonCell == null) continue;
 
-                bool old_val = buttonCell.Enabled;
-                buttonCell.Enabled = (bool)row.Cells["Present"].Value;
-                if (old_val != buttonCell.Enabled)
+                bool enabled = CanUseRadio(row.DataBoundItem as Radio);
+                if (buttonCell.Enabled != enabled)
+                {
+                    buttonCell.Enabled = enabled;
                     changed = true;
+                }
             }
 
             if (changed)
@@ -143,14 +165,15 @@ namespace PowerSDR
 
         private void dataGridView1_CellClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0) return;
+            if (e.RowIndex < 0 || e.RowIndex >= dataGridView1.Rows.Count || e.ColumnIndex < 0) return;
 
-            Radio r = RadiosAvailable.RadioList[e.RowIndex];
-            //DataGridViewRow row = dataGridView1.Rows[e.RowIndex];
+            // Resolve the radio bound to this row, not a potentially different list index.
+            Radio r = dataGridView1.Rows[e.RowIndex].DataBoundItem as Radio;
+            if (r == null) return;
 
             if (e.ColumnIndex == dataGridView1.Columns["Use"].Index) // Use clicked
             {
-                if (r.Present)
+                if (CanUseRadio(r))
                 {
                     //MessageBox.Show("Use " + r.Model.ToString() + " " + r.SerialNumber);
 
@@ -203,19 +226,10 @@ namespace PowerSDR
 
         private void dataGridView1_CellValueChanged(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0) return;
+            if (e.RowIndex < 0 || !dataGridView1.Columns.Contains("Present")) return;
 
             if (e.ColumnIndex == dataGridView1.Columns["Present"].Index)
-            {
-                DataGridViewDisableButtonCell buttonCell =
-                    (DataGridViewDisableButtonCell)dataGridView1.
-                    Rows[e.RowIndex].Cells["Use"];
-
-                buttonCell.Enabled =
-                    (bool)dataGridView1.Rows[e.RowIndex].Cells["Present"].Value;
-
-                dataGridView1.Invalidate();
-            }
+                UpdateButtons();
         }
 
         private void timer_button_update_Tick(object sender, EventArgs e)
