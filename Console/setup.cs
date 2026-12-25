@@ -513,6 +513,12 @@ namespace PowerSDR
 
             if (console.Hdw != null) comboGeneralLPTAddr.Text = Convert.ToString(console.Hdw.LPTAddr, 16);
             udGeneralLPTDelay.Value = console.LatchDelay;
+            if (console.CurrentModel == Model.SDR1000)
+            {
+                radGenModelSDR1000.Visible = true;
+                comboGeneralLPTAddr.Enabled = false;
+                udGeneralLPTDelay.Enabled = false;
+            }
 
             chkGeneralRXOnly.Checked = console.RXOnly;
 
@@ -4465,7 +4471,7 @@ namespace PowerSDR
                 chkTXLimitSlew.Visible = false;
                 chkTXLimitSlew.Checked = false;
 
-                // grpGeneralHardwareSDR1000.Visible = true;
+                grpGeneralHardwareSDR1000.Visible = true;
                 grpGeneralHardwareFLEX5000.Visible = false;
                 grpGeneralHardwareFLEX1500.Visible = false;
             }
@@ -4621,6 +4627,43 @@ namespace PowerSDR
 
         private void chkGeneralUSBPresent_CheckedChanged(object sender, System.EventArgs e)
         {
+            if (console.CurrentModel == Model.SDR1000)
+            {
+                try
+                {
+                    if (chkGeneralUSBPresent.Checked)
+                    {
+                        bool wasOpen = USB.DeviceID >= 0;
+                        USB.Console = console;
+                        if (!USB.Init(true, chkGeneralPAPresent.Checked))
+                        {
+                            chkGeneralUSBPresent.Checked = false;
+                            return;
+                        }
+                        console.USBPresent = true;
+                        if (!wasOpen && !console.PowerOn)
+                        {
+                            console.Hdw.Init();
+                            console.Hdw.StandBy();
+                        }
+                    }
+                    else
+                    {
+                        if (console.PowerOn) console.PowerOn = false;
+                        console.USBPresent = false;
+                        USB.Exit();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("SDR-1000 USB initialization: " + ex);
+                    MessageBox.Show(this, "SDR-1000 USB adapter initialization failed. Use the Sdr1kUsb.dll x86 and dependencies from your working SDR-1000 installation.\n\n" + ex.Message,
+                        "SDR-1000 USB error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    chkGeneralUSBPresent.Checked = false;
+                }
+                return;
+            }
+
             try
             {
                 console.USBPresent = chkGeneralUSBPresent.Checked;

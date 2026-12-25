@@ -2112,9 +2112,11 @@ namespace PowerSDR
                         if (list.Count == 0)
                         {
                             list.Add("radGenModelSDR1000/True");
+                            list.Add("chkGeneralUSBPresent/True");
+                            list.Add("chkGeneralRXOnly/True");
                             DB.SaveVars("Options", ref list);
                         }
-                        run_setup_wizard = true;
+                        run_setup_wizard = !db_exists;
                         break;
                     case Model.SOFTROCK40:
                         current_model = Model.SOFTROCK40;
@@ -3871,7 +3873,7 @@ namespace PowerSDR
 
 
 
-            //	if(current_model == Model.SDR1000)              hw = new HW(0x378);				// create hardware object
+            if (current_model == Model.SDR1000) hw = new HW(0x378, true);
 
             //BT 5/3/10 moved siolistener to last init item to prevent default data
             //being sent via CAT
@@ -19070,9 +19072,7 @@ namespace PowerSDR
 
         private void UpdateExtCtrl()
         {
-            return;
-
-            /*  if (current_model != Model.SDR1000) return;
+            if (current_model != Model.SDR1000) return;
 
               switch(TXBand)
               {
@@ -19149,7 +19149,6 @@ namespace PowerSDR
                           Hdw.X2 = (byte)((Hdw.X2 & 0xC0) | x2_2_tx);
                       break;
               }
-  */
         } // UpdateExtCtrl()
 
         // Added 06/24/05 BT for CAT commands
@@ -31882,7 +31881,7 @@ namespace PowerSDR
                 Model saved_model = current_model;
                 if (value == Model.SDR1000 && hw == null)
                 {
-                    hw = new HW(0x378);
+                    hw = new HW(0x378, true);
                     hw.USBPresent = usb_present;
                 }
                 current_model = value;
@@ -52380,13 +52379,19 @@ namespace PowerSDR
                     else
                     {
                         byte b = 0;
-                        //   if(current_model == Model.SDR1000)  b = Hdw.StatusPort();
-
+                        if (current_model == Model.SDR1000)
+                        {
+                            int status = USB.Sdr1kGetStatusPort();
+                            if (status < 0)
+                                b = (byte)((byte)StatusPin.PIN_11 | (byte)StatusPin.PIN_12);
+                            else
+                                b = (byte)status;
+                        }
 
                         mic_ptt = (b & (byte)StatusPin.Dot) != 0;
                         x2_ptt = (b & (byte)StatusPin.PIN_11) != 0;
 
-                        if (usb_present) x2_ptt = !x2_ptt;
+                        if (usb_present || current_model == Model.SDR1000) x2_ptt = !x2_ptt;
 
                         vox_ptt = Audio.VOXActive;
 
@@ -56796,6 +56801,13 @@ namespace PowerSDR
 
             if (chkPower.Checked)
             {
+                if (current_model == Model.SDR1000 && (!usb_present || USB.DeviceID < 0))
+                {
+                    MessageBox.Show(this, "Connect the SDR-1000 USB adapter and enable it in Setup > General before starting the radio.",
+                        "SDR-1000 USB not connected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    chkPower.Checked = false;
+                    return;
+                }
                 //  if (N1MM_RESIZE)
                 // {
                 //    N1MM = true;
@@ -57293,7 +57305,7 @@ namespace PowerSDR
 
                 if (!(fwc_init && (current_model == Model.FLEX5000 || current_model == Model.FLEX3000)))
                 {
-                    //  if(current_model == Model.SDR1000)     Hdw.StandBy();
+                    if (current_model == Model.SDR1000 && Hdw != null) Hdw.StandBy();
                 }
                 else
                 {
@@ -58201,7 +58213,7 @@ namespace PowerSDR
 
             //	if(num_channels == 2)
             //		{
-            //if(current_model == Model.SDR1000)  Hdw.MuteRelay = chkMUT.Checked;
+            if (current_model == Model.SDR1000) Hdw.MuteRelay = chkMUT.Checked;
             //	}
 
 
@@ -59800,10 +59812,10 @@ namespace PowerSDR
             }
             else
             {
-                //   if (chkPower.Checked && mox && current_model == Model.SDR1000)
-                //  {
-                //      Hdw.MuteRelay = !chkMON.Checked;
-                //  }
+                if (chkPower.Checked && mox && current_model == Model.SDR1000)
+                {
+                    Hdw.MuteRelay = !chkMON.Checked;
+                }
             }
 
 
@@ -59848,7 +59860,7 @@ namespace PowerSDR
 
         private void HdwMOXChanged(bool tx, double freq)
         {
-            //	if(current_model == Model.SDR1000)		Hdw.UpdateHardware = false;
+            if (current_model == Model.SDR1000) Hdw.UpdateHardware = false;
 
             if (tx)
             {
@@ -59983,7 +59995,7 @@ namespace PowerSDR
 
                     txtVFOAFreq_LostFocus(this, EventArgs.Empty);
                 }
-                /* else if(current_model == Model.SDR1000)
+                else if(current_model == Model.SDR1000)
                  {
                      if(xvtr_present && Hdw.XVTR_RF)
                      {
@@ -59994,7 +60006,7 @@ namespace PowerSDR
                              Hdw.XVTR_TR = true;
                      }
                      else
-                     {	
+                     {
                          if(tx_xvtr_index < 0 || !xvtrForm.GetXVTRRF(tx_xvtr_index))
                          {
                              Hdw.RFE_TR = false;
@@ -60034,7 +60046,6 @@ namespace PowerSDR
                      rx1_dsp_mode != DSPMode.SPEC)
                          if_shift = true;
                  }
-                 */
             }
 
             if (!fwc_init && !hid_init && current_model != Model.FLEX5000 && current_model != Model.FLEX3000 && current_model != Model.FLEX1500)
@@ -60118,7 +60129,7 @@ namespace PowerSDR
                 chkPower.BackColor = Color.Red;
             }
 
-            //	if(current_model == Model.SDR1000)				comboPreamp.Enabled = !chkMOX.Checked;
+            if (current_model == Model.SDR1000) comboPreamp.Enabled = !chkMOX.Checked;
             setupForm.MOX = chkMOX.Checked;
             ResetMultiMeterPeak();
             //chkMOX.BackColor = button_selected_color;
@@ -62133,7 +62144,7 @@ namespace PowerSDR
             else
                 chkBCI.BackColor = SystemColors.Control;
 
-            //  if(current_model == Model.SDR1000)                SetHWFilters(dds_freq);
+            if (current_model == Model.SDR1000) SetHWFilters(dds_freq);
         }
 
         public bool CheckForTXCW()

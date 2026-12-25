@@ -170,9 +170,15 @@ namespace PowerSDR
 
         #region Constructor
 
-        public HW(int addr)
+        private readonly bool usbOnly;
+
+        public HW(int addr) : this(addr, false) { }
+
+        public HW(int addr, bool usbOnly)
         {
-            Parallel.InitPortTalk();
+            this.usbOnly = usbOnly;
+            usb_present = usbOnly;
+            if (!usbOnly) Parallel.InitPortTalk();
             lpt_addr = (ushort)addr;
             write_reg = new Register8WriteDel(UpdateRegister8);
 
@@ -190,7 +196,7 @@ namespace PowerSDR
 
         ~HW()
         {
-            Parallel.ExitPortTalk();
+            if (!usbOnly) Parallel.ExitPortTalk();
         }
 
 
@@ -236,7 +242,7 @@ namespace PowerSDR
         public bool USBPresent
         {
             //get { return usb_present; }
-            set { usb_present = value; }
+            set { usb_present = usbOnly || value; }
         }
 
         private int pll_mult = 1;

@@ -50,10 +50,10 @@ namespace PowerSDR
             get { return deviceID; }
         }
 
-        [DllImport("Sdr1kUsb.dll")]
+        [DllImport("Sdr1kUsb.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kOpen(string appName, uint config);
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kClose")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kClose", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kCloseDll(int deviceID);
         public static int Sdr1kClose()
         {
@@ -61,14 +61,12 @@ namespace PowerSDR
             int status = Sdr1kCloseDll(deviceID);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, false);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kSetNotify")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kSetNotify", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kSetNotifyDll(int deviceID, void* hEvent);
         public static int Sdr1kSetNotify(void* hEvent)
         {
@@ -76,14 +74,12 @@ namespace PowerSDR
             int status = Sdr1kSetNotifyDll(deviceID, hEvent);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kGetStatusPort")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kGetStatusPort", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kGetStatusPortDll(int deviceID);
         public static int Sdr1kGetStatusPort()
         {
@@ -91,14 +87,12 @@ namespace PowerSDR
             int status = Sdr1kGetStatusPortDll(deviceID);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kLatch")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kLatch", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kLatchDll(int deviceID, byte latch, byte data);
         public static int Sdr1kLatch(byte latch, byte data)
         {
@@ -106,14 +100,12 @@ namespace PowerSDR
             int status = Sdr1kLatchDll(deviceID, latch, data);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kDDSReset")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kDDSReset", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kDDSResetDll(int deviceID);
         public static int Sdr1kDDSReset()
         {
@@ -121,14 +113,12 @@ namespace PowerSDR
             int status = Sdr1kDDSResetDll(deviceID);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kDDSWrite")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kDDSWrite", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kDDSWriteDll(int deviceID, byte addr, byte data);
         public static int Sdr1kDDSWrite(byte addr, byte data)
         {
@@ -136,14 +126,12 @@ namespace PowerSDR
             int status = Sdr1kDDSWriteDll(deviceID, addr, data);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kSRLoad")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kSRLoad", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kSRLoadDll(int deviceID, byte reg, byte data);
         public static int Sdr1kSRLoad(byte reg, byte data)
         {
@@ -151,14 +139,12 @@ namespace PowerSDR
             int status = Sdr1kSRLoadDll(deviceID, reg, data);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
 
-        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kGetADC")]
+        [DllImport("Sdr1kUsb.dll", EntryPoint = "Sdr1kGetADC", CallingConvention = CallingConvention.Cdecl)]
         private static extern int Sdr1kGetADCDll(int deviceID);
         public static int Sdr1kGetADC()
         {
@@ -166,9 +152,7 @@ namespace PowerSDR
             int status = Sdr1kGetADCDll(deviceID);
             if (status < 0 && status != SDR1K_ERR_ADCREADINGLOST)
             {
-                console.PowerOn = false;
-                console.USBPresent = false;
-                DisplayError(status);
+                HandleError(status, true);
             }
             return status;
         }
@@ -216,6 +200,24 @@ namespace PowerSDR
 
             Sdr1kClose();
             deviceID = -1;
+        }
+
+        private static void HandleError(int status, bool closeDevice)
+        {
+            int failedDevice = System.Threading.Interlocked.Exchange(ref deviceID, -1);
+            if (failedDevice < 0) return;
+            // Invalidate before changing PowerOn: StandBy must not re-enter a failed handle.
+            if (closeDevice)
+            {
+                try { Sdr1kCloseDll(failedDevice); }
+                catch (System.Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            }
+            if (console != null)
+            {
+                console.PowerOn = false;
+                console.USBPresent = false;
+            }
+            DisplayError(status);
         }
 
         private static void DisplayError(int status)

@@ -92,7 +92,7 @@ namespace PowerSDR
             this.btnAddLegacy.TabIndex = 1;
             this.btnAddLegacy.Text = "Add Legacy Radios";
             this.btnAddLegacy.UseVisualStyleBackColor = true;
-            this.btnAddLegacy.Visible = false;
+            this.btnAddLegacy.Visible = true;
             this.btnAddLegacy.Click += new System.EventHandler(this.btnAddLegacy_Click);
             // 
             // radiosAvailableBindingSource

@@ -148,7 +148,9 @@ namespace PowerSDR
             switch (model)
             {
                 case Model.SDR1000:
-                    //	radGenModelSDR1000.Checked = true;
+                    radGenModelSDR1000.Checked = true;
+                    usb_present = true;
+                    sound_card_index = comboBox3.Items.IndexOf("Unsupported Card");
                     break;
                 case Model.SOFTROCK40:
                     //	radGenModelSoftRock40.Checked = true;
@@ -1461,7 +1463,8 @@ namespace PowerSDR
                                 break;
                         }
                         console.CurrentSoundCard = card;
-
+                        if (model == Model.SDR1000 && card == SoundCard.UNSUPPORTED_CARD)
+                            console.setupForm.RXOnly = true;
                     }
 
                     if (xvtr_present)

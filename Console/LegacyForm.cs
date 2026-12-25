@@ -36,6 +36,8 @@ namespace PowerSDR
         public LegacyForm()
         {
             InitializeComponent();
+            chkSoftRock.Visible = false;
+            txtSoftRockSN.Visible = false;
         }
 
         private void btnOK_Click(object sender, EventArgs e)
