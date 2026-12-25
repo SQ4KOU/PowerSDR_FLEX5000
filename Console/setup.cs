@@ -1090,20 +1090,18 @@ namespace PowerSDR
             ComboBox combo = c as ComboBox;
             if (combo != null)
             {
-                if (combo.Items.Count == 0 || combo.Items[0] is string)
+                for (int i = 0; i < combo.Items.Count; i++)
                 {
-                    combo.Text=val;
-                    return true;
-                }
-                foreach(object item in combo.Items)
-                {
-                    if (item != null && item.ToString() == val)
+                    if (String.Equals(combo.GetItemText(combo.Items[i]), val, StringComparison.Ordinal))
                     {
-                        combo.Text=val;
+                        combo.SelectedIndex = i;
                         return true;
                     }
                 }
-                return false;
+                // Do not silently accept an unavailable device/list value.
+                if (combo.DropDownStyle == ComboBoxStyle.DropDownList) return false;
+                combo.Text = val;
+                return combo.Text == val;
             }
 
             NumericUpDown numeric = c as NumericUpDown;
@@ -1193,6 +1191,63 @@ namespace PowerSDR
 
 
 
+        // Restore selections in dependency order, independent of the XML row order.
+        private static int P54OptionPhase(string name)
+        {
+            if (name.StartsWith("radGenModel", StringComparison.Ordinal)) return 0;
+            switch (name)
+            {
+                case "comboAudioSoundCard": return 1;
+                case "comboAudioDriver1":
+                case "comboAudioDriver2":
+                case "comboAudioDriver2B":
+                case "comboAudioDriver3": return 2;
+                case "comboAudioInput1":
+                case "comboAudioOutput1":
+                case "comboAudioInput2":
+                case "comboAudioOutput2":
+                case "comboAudioInput2B":
+                case "comboAudioOutput2B":
+                case "comboAudioInput3":
+                case "comboAudioOutput3": return 3;
+                case "comboAudioMixer1": return 4;
+                case "comboAudioReceive1":
+                case "comboAudioTransmit1":
+                case "comboAudioChannels1":
+                case "comboAudioSampleRate1":
+                case "comboAudioSampleRate2":
+                case "comboAudioSampleRate3": return 5;
+                case "comboAudioBuffer1":
+                case "comboAudioBuffer2":
+                case "comboAudioBuffer3": return 6;
+                case "radVAC1SelectA":
+                case "radVAC1SelectB": return 7;
+                case "udAudioLatency2": return 9;
+                case "chkAudioLatencyManual1":
+                case "chkAudioLatencyManual2":
+                case "chkVAC2LatencyManual": return 10;
+                case "chkAudioEnableVAC":
+                case "chkVAC2Enable": return 11;
+                default: return 8;
+            }
+        }
+
+        private static ArrayList P54OrderedOptions(ArrayList rows)
+        {
+            ArrayList[] phases = new ArrayList[12];
+            for (int i = 0; i < phases.Length; i++) phases[i] = new ArrayList();
+            foreach (string row in rows)
+            {
+                if (String.IsNullOrEmpty(row)) continue;
+                int slash = row.IndexOf('/');
+                if (slash <= 0) continue;
+                phases[P54OptionPhase(row.Substring(0, slash))].Add(row);
+            }
+            ArrayList result = new ArrayList(rows.Count);
+            foreach (ArrayList phase in phases) result.AddRange(phase);
+            return result;
+        }
+
         public void GetOptions()
         {
             ArrayList temp = new ArrayList();
@@ -1239,7 +1294,7 @@ namespace PowerSDR
                 InitAppearanceTab();
             }
 
-            foreach(string s in a)
+            foreach(string s in P54OrderedOptions(a))
             {
                 if (String.IsNullOrEmpty(s)) continue;
                 int slash=s.IndexOf('/');
@@ -1613,9 +1668,12 @@ namespace PowerSDR
             set
             {
 
-                if (comboTXProfileName != null) comboTXProfileName.Text = value;
-
-                comboTXProfileName_SelectedIndexChanged(this, EventArgs.Empty); //.279a
+                // The selection event loads a genuinely different preset once.
+                // Synchronizing the four main-window selectors must not reload
+                // the same preset over the current session's saved options.
+                if (comboTXProfileName != null &&
+                    !String.Equals(comboTXProfileName.Text, value, StringComparison.Ordinal))
+                    comboTXProfileName.Text = value;
 
             }
 
@@ -5197,6 +5255,14 @@ namespace PowerSDR
                 if ((comboAudioOutput2.SelectedIndex < 0) && (comboAudioOutput2.Items.Count > 0)) comboAudioOutput2.SelectedIndex = 0;
                 if ((comboAudioOutput2B.SelectedIndex < 0) && (comboAudioOutput2B.Items.Count > 0)) comboAudioOutput2B.SelectedIndex = 0;
 
+                bool available = radVAC1SelectA.Checked
+                    ? comboAudioDriver2.SelectedIndex >= 0 && comboAudioInput2.SelectedIndex >= 0 && comboAudioOutput2.SelectedIndex >= 0
+                    : comboAudioDriver2B.SelectedIndex >= 0 && comboAudioInput2B.SelectedIndex >= 0 && comboAudioOutput2B.SelectedIndex >= 0;
+                if (!available)
+                {
+                    chkAudioEnableVAC.Checked = false;
+                    return;
+                }
             }
 
             bool power = console.PowerOn;
@@ -5440,7 +5506,7 @@ namespace PowerSDR
 
             string new_driver_name = ((PADeviceInfo)comboAudioDriver2.SelectedItem).Name;
 
-            if (((new_driver_name != "Windows WDM-KS") && (new_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
+            if (radVAC1SelectA.Checked && ((new_driver_name != "Windows WDM-KS") && (new_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
             {
                 MessageBox.Show(new Form { TopMost = true }, "The VAC1 Driver type selected does not support a Buffer Latency value less than 70ms.  " +
                     "Buffer Latency values less than 70ms are only valid when using the WDM-KS VAC audio driver.\n\n" +
@@ -5495,7 +5561,7 @@ namespace PowerSDR
 
             string new_driver_name = ((PADeviceInfo)comboAudioDriver2B.SelectedItem).Name;
 
-            if (((new_driver_name != "Windows WDM-KS") && (new_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
+            if (radVAC1SelectB.Checked && ((new_driver_name != "Windows WDM-KS") && (new_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
             {
                 MessageBox.Show(new Form { TopMost = true }, "The VAC1 Driver type selected does not support a Buffer Latency value less than 70ms.  " +
                     "Buffer Latency values less than 70ms are only valid when using the WDM-KS VAC audio driver.\n\n" +
@@ -5517,8 +5583,8 @@ namespace PowerSDR
 
             GetDevices2B();  // vac1
 
-            if (comboAudioInput2.Items.Count != 0) comboAudioInput2.SelectedIndex = 0;
-            if (comboAudioOutput2.Items.Count != 0) comboAudioOutput2.SelectedIndex = 0;
+            if (comboAudioInput2B.Items.Count != 0) comboAudioInput2B.SelectedIndex = 0;
+            if (comboAudioOutput2B.Items.Count != 0) comboAudioOutput2B.SelectedIndex = 0;
 
 
             if (CrashProtection) //.281
@@ -6092,16 +6158,18 @@ namespace PowerSDR
 
             if (radVAC1SelectA.Checked)
             {
-                vac_driver_name = ((PADeviceInfo)comboAudioDriver2.SelectedItem).Name;
+                PADeviceInfo driver = comboAudioDriver2.SelectedItem as PADeviceInfo;
+                if (driver != null) vac_driver_name = driver.Name;
 
             }
             else if (radVAC1SelectB.Checked)
             {
-                vac_driver_name = ((PADeviceInfo)comboAudioDriver2B.SelectedItem).Name;
+                PADeviceInfo driver = comboAudioDriver2B.SelectedItem as PADeviceInfo;
+                if (driver != null) vac_driver_name = driver.Name;
 
             }
 
-            if (((vac_driver_name != "Windows WDM-KS") && (vac_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
+            if (vac_driver_name.Length != 0 && ((vac_driver_name != "Windows WDM-KS") && (vac_driver_name != "ASIO")) && udAudioLatency2.Value < 70)
             {
                 MessageBox.Show(new Form { TopMost = true }, "The VAC1 Buffer Latency value selected is less than 70ms which is too " +
                     "low for the MME and DirectSound VAC audio drivers.  Buffer Latency values less than " +
@@ -6156,11 +6224,12 @@ namespace PowerSDR
 
         private void udVAC2Latency_ValueChanged(object sender, System.EventArgs e)
         {
-            string vac_driver_name = ((PADeviceInfo)comboAudioDriver3.SelectedItem).Name;
+            PADeviceInfo driver = comboAudioDriver3.SelectedItem as PADeviceInfo;
+            string vac_driver_name = driver == null ? "" : driver.Name;
 
             if (chkVAC2Enable.Checked)
             {
-                if (((vac_driver_name != "Windows WDM-KS") && (vac_driver_name != "ASIO")) && udVAC2Latency.Value < 50)
+                if (vac_driver_name.Length != 0 && ((vac_driver_name != "Windows WDM-KS") && (vac_driver_name != "ASIO")) && udVAC2Latency.Value < 50)
                 {
                     MessageBox.Show(new Form { TopMost = true }, "The VAC2 Buffer Latency value selected is less than 120ms which is too " +
                         "low for the MME and DirectSound VAC audio drivers.  Buffer Latency values less than " +

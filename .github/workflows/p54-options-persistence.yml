@@ -1,0 +1,286 @@
+name: SQ4KOU P54 options persistence repair
+on:
+  push:
+    branches: [feature/ke9ns-v3.0.0.15d-sq4kou-p54-options-persistence]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Audit the precise P54 source delta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='fe9991c114202397e34e3c02725f1cd569eaf484'
+          $allowed=@('Console/setup.cs','Console/console.cs','.github/workflows/p54-options-persistence.yml')
+          $actual=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0){throw 'source comparison failed'}
+          if(@($actual | Where-Object {$_ -notin $allowed}).Count){throw "Unexpected file changes: $actual"}
+          git diff --stat $base HEAD
+          git diff --check $base HEAD
+          if($LASTEXITCODE -ne 0){throw 'whitespace audit failed'}
+          $out=Join-Path $env:GITHUB_WORKSPACE 'p54-audit'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          git diff $base HEAD | Set-Content (Join-Path $out 'P54-source.diff')
+          "SOURCE=$(git rev-parse HEAD)","PARENT=$base" | Set-Content (Join-Path $out 'MANIFEST.txt')
+          "AUDIT_DIR=$out" | Out-File $env:GITHUB_ENV -Append
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerSDR-P52-SDR1000-USB-test
+          run-id: 51793913659
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Extract and validate P52 runtime, prepare compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $old=Get-ChildItem previous -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          if(!$old -or (Get-FileHash $old.FullName).Hash -ne 'F81D9EA82C6C7D9DFCF4F7C4A0C519F9EFC126B71BFC2E260ACD0C26063AB626'){throw 'Original MSI missing or hash mismatch'}
+          $stage=Join-Path $env:RUNNER_TEMP 'p52-payload'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'p54-audit'
+          New-Item -ItemType Directory -Force $stage,$out | Out-Null
+          $p=Start-Process msiexec.exe -ArgumentList @('/a',('"{0}"' -f $old.FullName),'/qn',('TARGETDIR="{0}"' -f $stage),'/L*v',('"{0}"' -f (Join-Path $out 'EXTRACT.log'))) -Wait -PassThru
+          if($p.ExitCode -ne 0){throw "Admin extraction failed: $($p.ExitCode)"}
+          $exe=Get-ChildItem $stage -Recurse -File -Filter PowerSDR.exe | Select-Object -First 1
+          if(!$exe -or (Get-FileHash $exe.FullName).Hash -ne '30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'){throw 'Original executable hash mismatch'}
+          $app=$exe.Directory.FullName
+          $buildDir=Join-Path $env:GITHUB_WORKSPACE 'bin/Release'
+          New-Item -ItemType Directory -Force $buildDir | Out-Null
+          Copy-Item (Join-Path $app '*') $buildDir -Recurse -Force
+          Remove-Item (Join-Path $buildDir 'PowerSDR.exe') -Force
+          "P52_PAYLOAD=$app" | Out-File $env:GITHUB_ENV -Append
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msbuild=& $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if(!$msbuild){throw 'MSBuild missing'}
+          "MSBUILD=$msbuild" | Out-File $env:GITHUB_ENV -Append
+      - name: Compile P54 Windows x86 using verified P52 build procedure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'bin/Release'
+          nuget restore PowerSDR.sln -NonInteractive
+          if($LASTEXITCODE -ne 0){throw 'NuGet restore failed'}
+          foreach($project in @('DttSP/DttSP.vcxproj','PowerMate/PowerMate.vcxproj')){
+            $name=[IO.Path]::GetFileNameWithoutExtension($project)
+            Write-Host "[BUILD] $name Win32"
+            & $env:MSBUILD $project /t:Build /p:Configuration=Release /p:Platform=Win32 /p:PowerSDRPlatformToolset=v143 "/p:SolutionDir=$env:GITHUB_WORKSPACE/" /m /v:minimal "/flp:logfile=$env:AUDIT_DIR\MSBUILD_$name.log;verbosity=normal"
+            if($LASTEXITCODE -ne 0){throw "$name build failed"}
+          }
+          & $env:MSBUILD PowerSDR.sln /t:Build /p:Configuration=Release /p:Platform=x86 /p:PowerSDRPlatformToolset=v143 "/p:ReferencePath=$out" /m /v:minimal "/flp:logfile=$env:AUDIT_DIR\MSBUILD.log;verbosity=normal" "/bl:$env:AUDIT_DIR\MSBUILD.binlog"
+          if($LASTEXITCODE -ne 0){throw 'PowerSDR Release x86 failed'}
+          foreach($name in @('PowerSDR.exe','PowerMate.dll','DttSP.dll','wdsp.dll','rnnoise.dll','specbleach.dll','libfftw3-3.dll','libfftw3f-3.dll','onnxruntime.dll','onnxruntime_providers_shared.dll','CATstructs.xml')){
+            if(!(Test-Path (Join-Path $out $name))){throw "missing built/runtime file: $name"}
+          }
+          if([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $out 'PowerSDR.exe')).FileVersion -ne '3.0.0.15'){throw 'wrong built version'}
+          Write-Host "POWER_SDR_EXE_SHA256=$((Get-FileHash (Join-Path $out 'PowerSDR.exe') -Algorithm SHA256).Hash)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerSDR-P53-SDR1000-restart-fix
+          run-id: 51799460561
+          github-token: ${{ github.token }}
+          path: p53base
+      - name: Deploy P54 over P53 and verify settings across separate processes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=$env:AUDIT_DIR
+          $old=Get-ChildItem previous -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          $p=Start-Process msiexec.exe -ArgumentList @('/i',('"{0}"' -f $old.FullName),'/qn','/norestart','/L*v',('"{0}"' -f (Join-Path $out 'MSI_INSTALL.log'))) -Wait -PassThru
+          if($p.ExitCode -notin @(0,3010)){throw "P52 install failed: $($p.ExitCode)"}
+          $app=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'FlexRadio Systems\PowerSDR SQ4KOU P52 USB Test'
+          $installed=Join-Path $app 'PowerSDR.exe'
+          if(!(Test-Path $installed) -or (Get-FileHash $installed).Hash -ne '30B2A48B06E8BAF8E3C2FE70EB78B0DE748443320BF35163E1D1D508501D0396'){throw 'Installed P52 EXE mismatch'}
+          $p53=Get-ChildItem p53base -Recurse -File -Filter PowerSDR.exe | Select-Object -First 1
+          $oldHash='62523CC83386BF9898C5B479926578B947B62EE6C1D202145A6524FD1C904050'
+          if(!$p53 -or (Get-FileHash $p53.FullName).Hash -ne $oldHash){throw 'P53 executable mismatch'}
+          Copy-Item $p53.FullName $installed -Force
+          if((Get-FileHash $installed).Hash -ne $oldHash){throw 'P53 deploy mismatch'}
+          $testSource=Join-Path $env:RUNNER_TEMP 'P54Regression.cs'
+          $testExe=Join-Path $app 'P54Regression.exe'
+          $testDb=Join-Path $env:RUNNER_TEMP 'p54-settings.xml'
+          @'
+          using System;
+          using System.Collections;
+          using System.Collections.Generic;
+          using System.Data;
+          using System.Drawing;
+          using System.Globalization;
+          using System.Reflection;
+          using System.Runtime.Serialization;
+          using System.Threading;
+          using System.Windows.Forms;
+          using PowerSDR;
+          internal static class P54Regression
+          {
+              static readonly BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+              static object setup;
+              static MethodInfo restore, serialize, order;
+              static Dictionary<string,Control> controls = new Dictionary<string,Control>();
+              static List<Control> saveOrder = new List<Control>();
+              static void Require(bool good, string description)
+              {
+                  if (!good) throw new Exception(description);
+                  System.Console.WriteLine("[PASS] " + description);
+              }
+              static T Add<T>(string name, T c) where T:Control
+              {
+                  c.Name=name; controls.Add(name,c); saveOrder.Add(c); return c;
+              }
+              static ComboBox Combo(string name, params object[] items)
+              {
+                  var c = Add(name,new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList });
+                  c.Items.AddRange(items); if(c.Items.Count>0)c.SelectedIndex=0;
+                  return c;
+              }
+              static void AudioGroup(string suffix)
+              {
+                  // Same dependent-first serialization order as the real Designer.
+                  var input=Combo("comboAudioInput"+suffix);
+                  var output=Combo("comboAudioOutput"+suffix);
+                  var host=Combo("comboAudioDriver"+suffix, "MME","ASIO");
+                  host.SelectedIndexChanged += delegate {
+                      input.Items.Clear(); output.Items.Clear();
+                      input.Items.AddRange(new object[] { "Default input", "E-MU 0202 USB input" });
+                      output.Items.AddRange(new object[] { "Default output", "E-MU 0202 USB output" });
+                      input.SelectedIndex=0; output.SelectedIndex=0;
+                  };
+              }
+              static void Save(string path)
+              {
+                  foreach(string suffix in new[]{"1","2","2B","3"})
+                  {
+                      ((ComboBox)controls["comboAudioDriver"+suffix]).SelectedIndex=1;
+                      ((ComboBox)controls["comboAudioInput"+suffix]).SelectedIndex=1;
+                      ((ComboBox)controls["comboAudioOutput"+suffix]).SelectedIndex=1;
+                  }
+                  ((ComboBox)controls["comboAudioSampleRate1"]).SelectedIndex=1;
+                  ((NumericUpDown)controls["udDDSIFFreq"]).Value=12345;
+                  ((CheckBox)controls["chkAudioEnableVAC"]).Checked=true;
+                  ((CheckBox)controls["chkVAC2Enable"]).Checked=true;
+                  ((NumericUpDown)controls["udAudioVACGainRX"]).Value=-12.5M;
+                  ((NumericUpDown)controls["udAudioLatency2"]).Value=123;
+                  ((TrackBar)controls["displayTrack"]).Value=7;
+                  ((RadioButton)controls["radTest"]).Checked=true;
+                  ((TextBox)controls["txtTest"]).Text="SQ4KOU/a/b";
+                  ((ColorButton)controls["clrTest"]).Color=Color.FromArgb(155,20,40,60);
+                  ArrayList rows=new ArrayList();
+                  DB.ds=new DataSet(); ArrayList obsolete=new ArrayList {"obsolete/value"};
+                  DB.ReplaceVars("Options",ref obsolete);
+                  foreach(Control c in saveOrder) Require((bool)serialize.Invoke(setup,new object[]{c,rows}),"serialize "+c.Name);
+                  DB.ReplaceVars("Options",ref rows);
+                  DB.ds.WriteXml(path,XmlWriteMode.WriteSchema);
+                  Require(DB.GetVars("Options").Count==rows.Count,"complete replacement XML snapshot");
+              }
+              static void Read(string path, bool fixedVersion)
+              {
+                  DB.ds=new DataSet(); DB.ds.ReadXml(path);
+                  ArrayList rows=DB.GetVars("Options");
+                  if(fixedVersion) rows=(ArrayList)order.Invoke(null,new object[]{rows});
+                  foreach(string row in rows)
+                  {
+                      int slash=row.IndexOf('/');
+                      restore.Invoke(setup,new object[]{controls[row.Substring(0,slash)],row.Substring(slash+1)});
+                  }
+                  int actual=0;
+                  foreach(string suffix in new[]{"1","2","2B","3"})
+                  {
+                      Require(((ComboBox)controls["comboAudioDriver"+suffix]).Text=="ASIO","driver "+suffix);
+                      bool kept=((ComboBox)controls["comboAudioInput"+suffix]).SelectedIndex==1 &&
+                          ((ComboBox)controls["comboAudioOutput"+suffix]).SelectedIndex==1;
+                      if(kept)actual++;
+                      if(fixedVersion)Require(kept,"input/output group "+suffix);
+                  }
+                  Require(actual==(fixedVersion?4:0),fixedVersion?"all four audio selections restored":"baseline reproduces lost endpoint selection");
+                  Require(((NumericUpDown)controls["udDDSIFFreq"]).Value==(fixedVersion?12345:9000),"IF value follows sample-rate dependency");
+                  Require(((CheckBox)controls["chkAudioEnableVAC"]).Checked && ((CheckBox)controls["chkVAC2Enable"]).Checked,"VAC enables");
+                  Require(((NumericUpDown)controls["udAudioVACGainRX"]).Value==-12.5M,"invariant decimal VAC gain under pl-PL");
+                  Require(((NumericUpDown)controls["udAudioLatency2"]).Value==123,"VAC latency");
+                  Require(((TextBox)controls["txtTest"]).Text=="SQ4KOU/a/b","text with slash");
+                  Require(((RadioButton)controls["radTest"]).Checked,"radio control");
+                  Require(((TrackBar)controls["displayTrack"]).Value==7,"trackbar");
+                  Require(((ColorButton)controls["clrTest"]).Color.ToArgb()==Color.FromArgb(155,20,40,60).ToArgb(),"ARGB color");
+                  if(fixedVersion)
+                  {
+                      ComboBox host=(ComboBox)controls["comboAudioDriver2"];
+                      Require(!(bool)restore.Invoke(setup,new object[]{host,"unavailable"}),"unavailable list value rejected");
+                      Require(host.Text=="ASIO","valid selection preserved");
+                  }
+              }
+              [STAThread] public static int Main(string[] args)
+              {
+                  Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("pl-PL");
+                  var type=typeof(DB).Assembly.GetType("PowerSDR.Setup",true);
+                  setup=FormatterServices.GetUninitializedObject(type);
+                  restore=type.GetMethod("P49RestoreOptionControl",Flags);
+                  serialize=type.GetMethod("P49SerializeOptionControl",Flags);
+                  order=type.GetMethod("P54OrderedOptions",Flags);
+                  // Build representative controls without activating physical hardware.
+                  Add("chkAudioEnableVAC",new CheckBox());
+                  Add("chkVAC2Enable",new CheckBox());
+                  foreach(string suffix in new[]{"1","2","2B","3"}) AudioGroup(suffix);
+                  var iff=Add("udDDSIFFreq",new NumericUpDown{Maximum=50000});
+                  var sr=Combo("comboAudioSampleRate1","48000","96000");
+                  sr.SelectedIndexChanged += delegate { iff.Value=9000; };
+                  Add("udAudioVACGainRX",new NumericUpDown{Minimum=-100,Maximum=100,DecimalPlaces=1});
+                  Add("udAudioLatency2",new NumericUpDown{Maximum=1000});
+                  Add("displayTrack",new TrackBar());
+                  Add("radTest",new RadioButton());
+                  Add("txtTest",new TextBox());
+                  Add("clrTest",new ColorButton());
+                  if(args[1]=="seed")Save(args[0]); else Read(args[0],args[1]=="fixed");
+                  return 0;
+              }
+          }
+          '@ | Set-Content $testSource -Encoding UTF8
+          $csc=Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+          & $csc /nologo /target:exe /platform:x86 "/reference:$installed" /reference:System.Windows.Forms.dll /reference:System.Data.dll /reference:System.Drawing.dll "/out:$testExe" $testSource
+          if($LASTEXITCODE -ne 0){throw 'Test harness compile failed'}
+          & $testExe $testDb seed | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log')
+          if($LASTEXITCODE -ne 0){throw 'Seed failed'}
+          & $testExe $testDb baseline | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log') -Append
+          if($LASTEXITCODE -ne 0){throw 'Baseline did not reproduce expected state'}
+          $built=Join-Path $env:GITHUB_WORKSPACE 'bin\Release\PowerSDR.exe'
+          $hash=(Get-FileHash $built -Algorithm SHA256).Hash
+          if($hash -eq $oldHash){throw 'P54 output did not change'}
+          $runtimeBefore=Get-ChildItem $app -File -Recurse | Where-Object {$_.FullName -notin @($installed,$testExe)} | Get-FileHash
+          Copy-Item $built $installed -Force
+          if((Get-FileHash $installed -Algorithm SHA256).Hash -ne $hash){throw 'Installed P54 EXE does not match'}
+          foreach($file in $runtimeBefore){
+            if((Get-FileHash $file.Path).Hash -ne $file.Hash){throw "Unexpected runtime change: $($file.Path)"}
+          }
+          for($i=1;$i -le 2;$i++){
+            Write-Host "[TEST] restart $i"
+            & $testExe $testDb fixed | Tee-Object -FilePath (Join-Path $out 'REGRESSION.log') -Append
+            if($LASTEXITCODE -ne 0){throw "Regression failed on restart $i"}
+          }
+          Remove-Item $testExe -Force
+          Write-Host '[PASS] P54 deployed, runtime preserved, two independent XML reloads'
+          "P54_EXE_SHA256=$hash","DEPLOY_HASH_MATCH=PASS","REGRESSION_RESTART=PASS","PHYSICAL_RADIO_TEST=NOT_PERFORMED" | Add-Content (Join-Path $out 'MANIFEST.txt')
+          $patch=Join-Path $env:GITHUB_WORKSPACE 'p54-patch'
+          New-Item -ItemType Directory -Force $patch | Out-Null
+          Copy-Item $installed (Join-Path $patch 'PowerSDR.exe')
+          "$($hash.ToLowerInvariant())  PowerSDR.exe" | Set-Content (Join-Path $patch 'PowerSDR.exe.sha256') -Encoding ascii
+          "P54 options persistence fix. Close PowerSDR, back up P53 PowerSDR.exe and replace only that EXE in the existing installation. Keep your USB libraries, ASIO and profiles intact." | Set-Content (Join-Path $patch 'README.txt') -Encoding utf8
+          Copy-Item (Join-Path $out 'REGRESSION.log') $patch
+          Copy-Item (Join-Path $out 'MANIFEST.txt') $patch
+          Write-Host "P54_EXE_SHA256=$hash"
+      - name: Upload P54 verified replacement
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P54-options-persistence-fix
+          path: p54-patch/
+          if-no-files-found: error
+      - name: Upload P54 audit and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PowerSDR-P54-options-persistence-audit
+          path: p54-audit/
+          if-no-files-found: error

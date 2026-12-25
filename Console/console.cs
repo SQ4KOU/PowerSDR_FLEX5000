@@ -6929,7 +6929,7 @@ namespace PowerSDR
                         rx1_fm_squelch_threshold_scroll = int.Parse(val);
                         break;
                     case "rx2_squelch_on":
-                        rx1_squelch_on = bool.Parse(val);
+                        rx2_squelch_on = bool.Parse(val);
                         break;
                     case "rx2_squelch_threshold_scroll":
                         rx2_squelch_threshold_scroll = int.Parse(val);
@@ -6984,7 +6984,7 @@ namespace PowerSDR
                         break;
                     case "waterfall_low_threshold_20m":
                         waterfall_low_threshold_20m = float.Parse(val);
-                        waterfall_lowRX2_threshold_40m = float.Parse(val);
+                        waterfall_lowRX2_threshold_20m = float.Parse(val);
                         break;
                     case "waterfall_high_threshold_17m":
                         waterfall_high_threshold_17m = float.Parse(val);
